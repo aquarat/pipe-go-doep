@@ -29,13 +29,16 @@ func TestWorkbenchRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := Handler(dir)
-	for _, path := range []string{"/", "/static/app.js", "/static/render-client.js", "/static/workbench.css", "/api/examples", "/api/example?name=test.json"} {
+	for _, path := range []string{"/", "/static/app.js", "/static/render-client.js", "/static/workbench.css", "/examples/index.json", "/examples/test.json"} {
 		w := request(h, "GET", path, "", "")
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
 	}
-	if w := request(h, "GET", "/api/runtime", "", ""); w.Code != 200 || w.Body.String() != `{"renderer":"server"}` {
+	if w := request(h, "GET", "/examples/index.json", "", ""); w.Body.String() != "[\"test.json\"]\n" {
+		t.Fatalf("example index: %s", w.Body)
+	}
+	if w := request(h, "GET", "/runtime.json", "", ""); w.Code != 200 || w.Body.String() != `{"renderer":"server"}` {
 		t.Fatalf("native runtime discovery: %d %s", w.Code, w.Body)
 	}
 	w := request(h, "POST", "/api/validate", testJSON, "http://127.0.0.1:8080")
@@ -71,8 +74,13 @@ func TestWorkbenchRejectsInvalidRequests(t *testing.T) {
 			t.Errorf("%s: got %d want %d: %s", tc.path, w.Code, tc.code, w.Body)
 		}
 	}
-	w := request(h, "GET", "/api/example?name=../private.json", "", "")
-	if w.Code != 400 {
+	for _, path := range []string{"/examples/..%2Fprivate.json", "/examples/.hidden.json", "/examples/notes.txt"} {
+		if w := request(h, "GET", path, "", ""); w.Code != 400 {
+			t.Fatalf("%s: accepted invalid example name: %d", path, w.Code)
+		}
+	}
+	w := request(h, "GET", "/examples/../private.json", "", "")
+	if w.Code == 200 {
 		t.Fatal("accepted path traversal")
 	}
 	r := httptest.NewRequest("GET", "http://rebound.example/", nil)

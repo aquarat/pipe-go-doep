@@ -13,7 +13,7 @@ const fixture = {
 test('live audio, seeking, scrubbing, loops and popup controls integrate without rendering a WAV', { timeout: 90000 }, async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
   try {
-    const context = await browser.newContext({ viewport: { width: 1500, height: 1100 } });
+    const context = await browser.newContext({ viewport: { width: 1500, height: 1100 }, serviceWorkers: 'block' }); // page.route cannot see requests a service worker answers
     await context.addInitScript(() => {
       window.liveNodes = [];
       const Original = window.AudioWorkletNode;
@@ -28,7 +28,7 @@ test('live audio, seeking, scrubbing, loops and popup controls integrate without
     const page = await context.newPage(), errors = [];
     context.on('page', child => child.on('pageerror', error => errors.push(error.message)));
     page.on('pageerror', error => errors.push(error.message));
-    await page.route('**/api/example?*', route => route.fulfill({ json: fixture }));
+    await page.route(url => /\/examples\/(?!index\.json)[^/]+\.json$/.test(url.pathname), route => route.fulfill({ json: fixture }));
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#title').textContent === 'Live transport check');
     assert.equal(await page.locator('#transport-mode').inputValue(), 'live');
@@ -98,7 +98,7 @@ test('transport cancellation, source switching and WAV EOF looping remain contro
   try {
     const page = await browser.newPage({ viewport: { width: 1500, height: 1100 } }), errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.route('**/api/example?*', route => route.fulfill({ json: { ...fixture, beats: 8, tail_seconds: 0 } }));
+    await page.route(url => /\/examples\/(?!index\.json)[^/]+\.json$/.test(url.pathname), route => route.fulfill({ json: { ...fixture, beats: 8, tail_seconds: 0 } }));
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#title').textContent === 'Live transport check');
     await page.locator('#transport-play').click();
@@ -153,7 +153,7 @@ test('oscilloscope probes a module jack through the real Go engine without chang
   try {
     const page = await browser.newPage({ viewport: { width: 1500, height: 1100 } }), errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.route('**/api/example?*', route => route.fulfill({ json: fixture }));
+    await page.route(url => /\/examples\/(?!index\.json)[^/]+\.json$/.test(url.pathname), route => route.fulfill({ json: fixture }));
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#title').textContent === 'Live transport check');
     const source = page.locator('#rack-view .rack-scope-jack[data-channel="y1"]');

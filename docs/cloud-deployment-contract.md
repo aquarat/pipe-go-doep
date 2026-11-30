@@ -10,8 +10,9 @@ compiled to browser WebAssembly, running off the UI thread in a Web Worker.
 ## Browser backend
 
 `static/render-client.js` exports `synthRequest(action, project): Promise<Response>`.
-Action is `validate` or `render`. Local Go `GET /api/runtime` returns
-`{"renderer":"server"}`; Cloudflare Worker returns `{"renderer":"wasm"}`.
+Action is `validate` or `render`. Local Go `GET /runtime.json` returns
+`{"renderer":"server"}`; the static build's `runtime.json` file is `{"renderer":"wasm"}`
+(changed 2026-11-30 from `/api/runtime`; see "Static hosting" below).
 Native mode POSTs JSON to `/api/<action>`. WASM mode communicates with
 `/static/synth-worker.js`, which loads `/static/wasm_exec.js` and
 `/static/synth.wasm`. Return Response-compatible HTTP statuses, readable error
@@ -26,9 +27,19 @@ from PATH, copying only runtime JS/CSS (not tests), HTML and example JSON. It bu
 the Go WASM executable and copies the matching toolchain's `wasm_exec.js`. Also
 emit `dist/examples/index.json` containing the sorted example filenames.
 
-## Edge Worker
+## Static hosting (2026-11-30)
 
-The Worker (`worker/index.js`, configured by `wrangler.jsonc`) serves
+Superseded the edge Worker below. `wrangler.jsonc` publishes `dist/` as static
+assets with no Worker script. The page reads `/runtime.json`,
+`/examples/index.json` and `/examples/<name>`, which are files in the static build
+and routes in the native Go server. `dist/_headers` carries the CSP and cache
+headers, and the service worker `dist/sw.js` keeps an offline copy of every file.
+See [deployment](deployment.md) and the
+[decision record](decisions/2026-11-30T144659Z-static-offline-site.md).
+
+## Edge Worker (superseded 2026-11-30)
+
+The Worker (`worker/index.js`, configured by `wrangler.jsonc`) served
 GET `/api/runtime`, GET `/api/examples` via `/examples/index.json`,
 and GET `/api/example?name=...` via `/examples/<name>` from assets. Other paths are
 static assets. `POST /api/render`/validate on the public host can clearly report

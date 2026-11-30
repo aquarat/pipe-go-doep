@@ -25,7 +25,7 @@ async function setup(t, options = {}) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
-      if (req.url === '/api/runtime') {
+      if (req.url === '/runtime.json') {
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ renderer: options.renderer || 'wasm' }));
       } else if (req.url === '/api/validate' && options.renderer === 'server') {
@@ -39,10 +39,10 @@ async function setup(t, options = {}) {
         res.setHeader('Content-Type', 'text/html');
         res.end(options.app ? await readFile(join(root, 'dist/index.html'))
           : '<!doctype html><button id="validate">Validate</button><button id="render">Render</button><output></output><script type="module" src="/harness.js"></script>');
-      } else if (req.url === '/api/examples') {
+      } else if (req.url === '/examples/index.json') {
         res.setHeader('Content-Type', 'application/json');
         res.end('["short-fixture.json"]');
-      } else if (req.url === '/api/example?name=short-fixture.json') {
+      } else if (req.url === '/examples/short-fixture.json') {
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(fixture));
       } else if (req.url === '/harness.js') {
@@ -114,7 +114,7 @@ test('real Chromium worker validates and renders native-identical WAV under stri
   assert.equal(rendered.stats.sample_rate, fixture.sample_rate);
   assert.ok(rendered.stats.peak > 0);
   assert.equal(workerLoads(), 1);
-  assert.equal(requests.filter(path => path === '/api/runtime').length, 1);
+  assert.equal(requests.filter(path => path === '/runtime.json').length, 1);
   assert.deepEqual(errors, []);
 });
 
@@ -173,7 +173,7 @@ test('server runtime preserves HTTP POST and caches runtime without creating a w
     for (let i = 0; i < 2; i++) results.push(await (await synthRequest('validate', project)).json());
     return results;
   }), [{ valid: true }, { valid: true }]);
-  assert.equal(requests.filter(path => path === '/api/runtime').length, 1);
+  assert.equal(requests.filter(path => path === '/runtime.json').length, 1);
   assert.equal(workerLoads(), 0);
 });
 
@@ -187,6 +187,6 @@ test('built application Check project and Render audio controls use the ready Go
   assert.match(await page.locator('#audio').getAttribute('src'), /^blob:/);
   assert.equal(await page.locator('#download').getAttribute('aria-disabled'), 'false');
   assert.equal(workerLoads(), 1);
-  assert.equal(requests.filter(path => path === '/api/runtime').length, 1);
+  assert.equal(requests.filter(path => path === '/runtime.json').length, 1);
   assert.equal(requests.filter(path => path === '/api/render' || path === '/api/validate').length, 0);
 });

@@ -16,9 +16,11 @@ function textResponse(message, status) {
   return new Response(`${message}\n`, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
 }
 
-function runtime() {
+// The static build serves runtime.json as {"renderer":"wasm"}; the native Go
+// workbench answers the same path with "server".
+export function runtime() {
   if (!runtimePromise) {
-    runtimePromise = fetch('/api/runtime', { signal: AbortSignal.timeout(START_TIMEOUT_MS) })
+    runtimePromise = fetch('/runtime.json', { signal: AbortSignal.timeout(START_TIMEOUT_MS) })
       .then(async response => {
         if (!response.ok) throw new Error(`Cannot detect synth runtime (${response.status})`);
         const { renderer } = await response.json();

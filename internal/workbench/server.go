@@ -87,7 +87,9 @@ func Handler(examples string) http.Handler {
 		})
 	}
 	busy := make(chan struct{}, 1)
-	mux.HandleFunc("GET /api/runtime", func(w http.ResponseWriter, r *http.Request) {
+	// The static build ships runtime.json as {"renderer":"wasm"}; the native
+	// workbench answers the same path so the page renders through this server.
+	mux.HandleFunc("GET /runtime.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"renderer":"server"}`)
 	})
@@ -99,7 +101,8 @@ func Handler(examples string) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(page)
 	})
-	mux.HandleFunc("GET /api/examples", func(w http.ResponseWriter, r *http.Request) {
+	// Examples use the static build's layout: an index plus one file per score.
+	mux.HandleFunc("GET /examples/index.json", func(w http.ResponseWriter, r *http.Request) {
 		entries, err := os.ReadDir(examples)
 		if err != nil {
 			http.Error(w, "cannot read examples directory", 500)
@@ -107,7 +110,7 @@ func Handler(examples string) http.Handler {
 		}
 		names := []string{}
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && e.Name() != "index.json" {
 				names = append(names, e.Name())
 			}
 		}
@@ -115,9 +118,9 @@ func Handler(examples string) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(names)
 	})
-	mux.HandleFunc("GET /api/example", func(w http.ResponseWriter, r *http.Request) {
-		name := r.URL.Query().Get("name")
-		if filepath.Base(name) != name || !strings.HasSuffix(name, ".json") || strings.ContainsAny(name, "/\\") {
+	mux.HandleFunc("GET /examples/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if filepath.Base(name) != name || !strings.HasSuffix(name, ".json") || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
 			http.Error(w, "invalid example name", 400)
 			return
 		}

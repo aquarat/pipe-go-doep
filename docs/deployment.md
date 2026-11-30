@@ -5,8 +5,8 @@ Worker `pipe-go-doep`.
 
 ## Architecture and build
 
-The public application uses Workers Static Assets plus a small edge discovery API.
-The Go synthesis engine is compiled to WebAssembly and runs in dedicated browser
+The public application is a static site on Workers Static Assets: no Worker
+script runs, so any static file host can serve `dist/`. The Go synthesis engine is compiled to WebAssembly and runs in dedicated browser
 Web Workers. Live playback streams bounded PCM into an AudioWorklet; offline WAV
 export uses an independent renderer. Live playback requires HTTPS or localhost;
 plain LAN HTTP retains rendered-WAV playback. Projects and rendered audio stay in
@@ -15,29 +15,44 @@ There is no server-side synthesis service, database or user data storage.
 
 `node scripts/build-web.mjs` builds `dist/` using Go from `PATH`: HTML, runtime
 JS/CSS, example JSON and its sorted index, `synth.wasm`, and the matching Go
-toolchain's `wasm_exec.js`. Tests, source maps and Go source are excluded.
+toolchain's `wasm_exec.js`, plus `runtime.json`, the service worker `sw.js` and
+the headers file `_headers` (below). Tests, source maps and Go source are excluded.
+`scripts/check-dist.mjs` checks the result.
 CI uses Node 24 and Go 1.27.3. Wrangler is pinned in `package-lock.json`.
 
 ```sh
 npm ci
-npm run check          # Go/JS/actual-WASM bridge tests, build and Wrangler dry-run
+npm run check          # Go/JS/actual-WASM bridge tests, build, dist check and Wrangler dry-run
 npm run dev            # build and local Cloudflare preview on port 8797
 ```
 
-The edge API in `worker/index.js` provides:
+Everything the page requests is a file:
 
-- `GET /api/runtime`: `{"renderer":"wasm"}`.
-- `GET /api/examples`: built example index.
-- `GET /api/example?name=...`: a single example JSON, with filename validation.
-- `POST /api/render` and `/api/validate`: explanatory 501 response; the interface
-  performs these operations through the browser worker instead.
+- `/runtime.json`: `{"renderer":"wasm"}`. The native Go workbench answers the same
+  path with `{"renderer":"server"}`.
+- `/examples/index.json`: the sorted example filenames; `/examples/<name>`: one example.
 
-All responses pass through the Worker so CSP and cache headers apply consistently.
-WASM uses `application/wasm`; CSP permits same-origin worker scripts and WebAssembly
+`_headers` gives every response the CSP, `nosniff`, `Referrer-Policy` and
+`Cache-Control: no-cache`; Cloudflare reads it and does not publish it. WASM is
+served as `application/wasm`; CSP permits same-origin worker scripts and WebAssembly
 compilation. Stable asset names revalidate. Blob audio playback and same-origin
 popup DOM adoption are supported; no COOP browsing-context isolation is enabled.
-Missing assets return 404 rather than the app shell. This small Worker-first
-middleware means static requests also invoke the Worker.
+Missing files return 404 rather than the app shell.
+
+### Offline use
+
+After one online visit the workbench works without a network. `sw.js` is a
+service worker that, on install, stores every published file in a cache named
+after a hash of the build. Requests go to the network first, so an online visitor
+always gets the deployed files. When the network fails, takes more than 5 seconds,
+returns a server error or redirects (a captive portal), the stored copy answers
+(after a timeout, directly for the next 30 seconds),
+and navigations fall back to the stored page. A new deployment installs a new
+complete copy and deletes the old one. Projects already live in browser storage.
+The copy is best-effort: browsers may evict it (Safari after 7 days unused).
+The native Go workbench serves no `sw.js` and unregisters any leftover worker.
+`scripts/offline.browser.mjs` is the browser check: it loads the site, switches the
+network off, then reloads, opens every example, validates and renders.
 
 ## Deploying your own copy
 
@@ -61,8 +76,9 @@ Roll back with `npm exec wrangler versions list` and
 `npm exec wrangler rollback -- <version-id>`. A lasting rollback should also
 revert the source commit and publish that revision.
 
-`npm run verify:deployment` checks the public runtime, CSP, WASM MIME, example APIs,
-source exclusions and SHA-256 equality of every static/example asset with `dist/`.
+`npm run verify:deployment` checks the public page headers, `runtime.json`, WASM
+MIME, source exclusions, that the old `/api/` paths are gone, and SHA-256 equality
+of `sw.js` and every static/example file with `dist/`.
 It resolves the host through public DNS (1.1.1.1) to avoid stale local negative
 caching immediately after a new domain is created. Browser behaviour is covered by
 the optional Playwright suites described in [workbench](workbench.md).

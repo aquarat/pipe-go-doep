@@ -40,7 +40,8 @@ const wav = await response.blob();
 ```
 
 `synthRequest(action, project): Promise<Response>` accepts `validate` or `render`.
-Its first call fetches `GET /api/runtime`; successful detection is cached for the
+Its first call fetches `GET /runtime.json` (a file in the static build, a route in
+the native server); successful detection is cached for the
 page. `{"renderer":"server"}` preserves JSON HTTP POSTs to `/api/<action>`.
 `{"renderer":"wasm"}` lazily starts `/static/synth-worker.js`. Failed detection
 can be retried. Validation returns `{"valid":true}`; rendering returns stereo

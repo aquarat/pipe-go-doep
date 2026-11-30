@@ -1,6 +1,7 @@
 # 2026-11-21T19:50:00Z — Run the existing Go engine in a browser worker
 
-Status: accepted.
+Status: accepted. Runtime discovery through `/api/runtime` superseded by
+[2026-11-30T14:46:59Z](2026-11-30T144659Z-static-offline-site.md) (`/runtime.json`, no edge Worker).
 
 ## Context
 

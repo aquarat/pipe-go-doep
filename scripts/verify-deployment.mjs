@@ -33,25 +33,30 @@ async function get(path) {
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const page = await get('/');
 assert.equal(page.status, 200, 'public homepage');
-assert.match(await page.text(), /\/static\/app\.js/);
+const html = Buffer.from(await page.arrayBuffer());
+assert.match(html.toString(), /\/static\/app\.js/);
+assert.equal(hash(html), hash(await readFile('dist/index.html')), 'deployed hash: /');
 assert.match(page.headers.get('content-security-policy'), /'wasm-unsafe-eval'/);
 assert.equal(page.headers.get('cross-origin-opener-policy'), null);
-assert.deepEqual(await (await get('/api/runtime')).json(), { renderer: 'wasm' });
+assert.equal(page.headers.get('cache-control'), 'no-cache');
+assert.deepEqual(await (await get('/runtime.json')).json(), { renderer: 'wasm' });
 const examples = JSON.parse(await readFile('dist/examples/index.json', 'utf8'));
-assert.deepEqual(await (await get('/api/examples')).json(), examples);
 assert.ok(examples.length > 0);
-assert.equal(hash(Buffer.from(await (await get(`/api/example?name=${encodeURIComponent(examples[0])}`)).arrayBuffer())), hash(await readFile(`dist/examples/${examples[0]}`)));
-for (const directory of ['static', 'examples']) {
-  for (const name of await readdir(`dist/${directory}`)) {
-    const path = `/${directory}/${name}`;
-    const response = await get(path);
-    assert.equal(response.status, 200, path);
-    if (name.endsWith('.wasm')) assert.match(response.headers.get('content-type'), /^application\/wasm/);
-    assert.equal(hash(Buffer.from(await response.arrayBuffer())), hash(await readFile(`dist${path}`)), `deployed hash: ${path}`);
-    console.log(`Verified ${path}`);
-  }
+const worker = await get('/sw.js');
+assert.equal(worker.status, 200, '/sw.js');
+// Browsers register a service worker only from a JavaScript MIME type.
+assert.match(worker.headers.get('content-type'), /^(?:text|application)\/javascript/, '/sw.js content type');
+assert.equal(hash(Buffer.from(await worker.arrayBuffer())), hash(await readFile('dist/sw.js')), 'deployed hash: /sw.js');
+for (const path of ['/runtime.json', ...(await readdir('dist/static')).map(name => `/static/${name}`),
+  ...(await readdir('dist/examples')).map(name => `/examples/${name}`)]) {
+  const response = await get(path);
+  assert.equal(response.status, 200, path);
+  if (path.endsWith('.wasm')) assert.match(response.headers.get('content-type'), /^application\/wasm/);
+  assert.equal(hash(Buffer.from(await response.arrayBuffer())), hash(await readFile(`dist${path}`)), `deployed hash: ${path}`);
+  console.log(`Verified ${path}`);
 }
-for (const path of ['/.env', '/go.mod', '/worker/index.js', '/static/app.js.map', '/static/rack-model.test.mjs']) {
-  assert.equal((await get(path)).status, 404, `private/build-only file: ${path}`);
+// Nothing dynamic remains: the old API paths and build-only files are absent.
+for (const path of ['/_headers', '/api/runtime', '/api/examples', '/.env', '/go.mod', '/worker/index.js', '/static/app.js.map', '/static/rack-model.test.mjs']) {
+  assert.equal((await get(path)).status, 404, `absent: ${path}`);
 }
-console.log(`Public runtime, headers, example API and all asset hashes verified at ${origin.origin}`);
+console.log(`Static site, headers, offline worker and all asset hashes verified at ${origin.origin}`);

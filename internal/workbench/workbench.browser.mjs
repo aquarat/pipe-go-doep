@@ -12,7 +12,7 @@ const url = process.env.WORKBENCH_URL || 'http://127.0.0.1:8080';
 test('project identity, panes, tree state and musical views integrate', { timeout: 90000 }, async () => {
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
   try {
-    const context = await browser.newContext({ viewport: { width: 1500, height: 1100 }, acceptDownloads: true });
+    const context = await browser.newContext({ viewport: { width: 1500, height: 1100 }, acceptDownloads: true, serviceWorkers: 'block' }); // page.route cannot see requests a service worker answers
     const page = await context.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(url);
@@ -83,10 +83,10 @@ test('project identity, panes, tree state and musical views integrate', { timeou
 
     let release, seen;
     const blocked = new Promise(resolve => { release = resolve; }), sawRoute = new Promise(resolve => { seen = resolve; });
-    await page.route('**/api/example?name=lantern-duel.json', async route => { seen(); await blocked; await route.continue(); });
+    await page.route('**/examples/lantern-duel.json', async route => { seen(); await blocked; await route.continue(); });
     await page.selectOption('#examples', 'lantern-duel.json'); await page.click('#load'); await sawRoute;
     await page.selectOption('#saved-projects', b.id);
-    const response = page.waitForResponse(r => r.url().includes('/api/example?name=lantern-duel.json'));
+    const response = page.waitForResponse(r => r.url().includes('/examples/lantern-duel.json'));
     release(); await response;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await page.locator('#title').textContent(), 'Neon Dojo');

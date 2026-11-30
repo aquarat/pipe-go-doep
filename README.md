@@ -17,7 +17,8 @@ variation.
 
 Open **[pipe-go-doep.aquarat.co.uk](https://pipe-go-doep.aquarat.co.uk)** to use the
 workbench directly. The same Go engine runs in your browser as WebAssembly, in a
-background worker. Projects and audio stay in your browser.
+background worker. Projects and audio stay in your browser. The site is static
+files only, and after one visit it also works without a network connection.
 
 Or run the native workbench from this directory:
 
@@ -120,7 +121,8 @@ Samurai Shodown. The engine is not a cycle-accurate Game Boy emulator.
 | `internal/workbench/` | Local/LAN HTTP API and embedded browser application |
 | `cmd/pipe-go-doep/` | CLI and atomic file output |
 | `cmd/pipe-go-doep-wasm/` | Browser bridge to the same Go engine |
-| `worker/` | Cloudflare static hosting and runtime discovery |
+| `internal/workbench/sw.js` | Service worker: offline copy of the static site |
+| `scripts/` | Static build, build and deployment checks, browser checks |
 | `examples/` | Editable, self-contained compositions |
 | `docs/decisions/` | Timestamped architectural decision records |
 
@@ -142,7 +144,8 @@ go test ./internal/engine -bench . -benchmem
 Go 1.23. Add a DSP module by implementing `dsp.Module`, registering its factory,
 and documenting its ports; the graph scheduler does not need to change.
 
-For the Cloudflare build, use `npm ci && npm run check`. See
+For the static web build, use `npm ci && npm run check`; `dist/` can be served by
+any static file host. See
 [browser renderer](docs/browser-renderer.md) and [deployment](docs/deployment.md)
 for WebAssembly, Wrangler, CI and deploying your own copy.
 

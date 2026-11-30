@@ -5,7 +5,7 @@ import { createPaneWindows } from './pane-windows.js';
 import { createModuleWindows, SCOPE_MODULE_ID } from './module-windows.js';
 import { normalizeLayout, setWindow, restoreQueue, pruneLayout } from './workspace-layout.js';
 import { MODULES } from './rack-model.js';
-import { synthRequest } from './render-client.js';
+import { synthRequest, runtime } from './render-client.js';
 import { createTransportUI } from './transport-ui.js';
 import { createScopeView } from './scope-view.js';
 import { probeList, probeLabels, scopeState, setProbe, setScopeMode } from './scope-model.js';
@@ -374,7 +374,7 @@ function openProject(value, { restoreDraft = false, fallbackID } = {}) {
 async function loadExample() {
   const token = ++loadSerial;
   try {
-    const response = await fetch('/api/example?name=' + encodeURIComponent($('examples').value));
+    const response = await fetch('/examples/' + encodeURIComponent($('examples').value));
     if (!response.ok) throw Error(await response.text());
     const value = await response.json();
     if (token !== loadSerial) return;
@@ -512,7 +512,7 @@ window.addEventListener('pagehide', event => {
 (async () => {
   const token = ++loadSerial;
   try {
-    const response = await fetch('/api/examples'); if (!response.ok) throw Error(await response.text());
+    const response = await fetch('/examples/index.json'); if (!response.ok) throw Error(await response.text());
     const names = await response.json();
     if (token !== loadSerial) return;
     $('examples').replaceChildren(...names.map(name => { const option = document.createElement('option'); option.value = name; option.textContent = name.replace('.json', ''); return option; }));
@@ -529,3 +529,18 @@ window.addEventListener('pagehide', event => {
     refreshProjectMenu();
   } catch (e) { status(e.message, 'error'); }
 })();
+
+// The static build ships sw.js, which keeps a copy of every file so the
+// workbench opens without a network. The native Go workbench renders on its
+// server and has no sw.js: it removes any worker a static build left on the
+// same address, so a stored static copy never answers for the native server.
+runtime().then(renderer => {
+  if (!('serviceWorker' in navigator)) return;
+  if (renderer === 'wasm') {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* Online use is unaffected. */ });
+  } else {
+    navigator.serviceWorker.getRegistrations()
+      .then(registrations => Promise.all(registrations.map(registration => registration.unregister())))
+      .catch(() => {});
+  }
+}).catch(() => {});
