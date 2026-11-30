@@ -33,8 +33,11 @@ async function get(path) {
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const page = await get('/');
 assert.equal(page.status, 200, 'public homepage');
-const html = Buffer.from(await page.arrayBuffer());
-assert.match(html.toString(), /\/static\/app\.js/);
+// Zone-level Cloudflare features (bot detection, Web Analytics) may inject
+// scripts into HTML; the page's own CSP blocks them. Compare without them.
+const html = (await page.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>\n?/g,
+  element => /cdn-cgi\/challenge-platform|cloudflareinsights\.com/.test(element) ? '' : element);
+assert.match(html, /\/static\/app\.js/);
 assert.equal(hash(html), hash(await readFile('dist/index.html')), 'deployed hash: /');
 assert.match(page.headers.get('content-security-policy'), /'wasm-unsafe-eval'/);
 assert.equal(page.headers.get('cross-origin-opener-policy'), null);
