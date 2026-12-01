@@ -14,7 +14,7 @@ func number(x float64) *float64 { return &x }
 func fixture() *Document {
 	return &Document{
 		Version: 1, SampleRate: 8000, BPM: 120, Beats: 4,
-		Tracks:      []Track{{ID: "melody", Patterns: map[string][]Step{"a": {{Note: "A4", Beats: 1}}}, Order: []string{"a"}}},
+		Tracks:      []Track{{ID: "melody", Patterns: map[string][]Step{"a": {{Note: "A4", Beats: 1}}}, Order: Order("a")}},
 		Nodes:       []Node{{ID: "seq", Type: "sequence", Track: "melody"}, {ID: "osc", Type: "sine"}},
 		Connections: []Connection{{From: "seq.freq", To: "osc.freq"}},
 		Output:      Output{Left: "osc.out", Right: "osc.out", Gain: 0.5},
@@ -77,7 +77,7 @@ func TestValidate(t *testing.T) {
 		"duplicate track":         func(d *Document) { d.Tracks = append(d.Tracks, d.Tracks[0]) },
 		"duplicate node":          func(d *Document) { d.Nodes = append(d.Nodes, d.Nodes[0]) },
 		"ambiguous id":            func(d *Document) { d.Nodes[0].ID = "seq.freq" },
-		"missing pattern":         func(d *Document) { d.Tracks[0].Order = []string{"missing"} },
+		"missing pattern":         func(d *Document) { d.Tracks[0].Order = Order("missing") },
 		"empty pattern":           func(d *Document) { d.Tracks[0].Patterns["a"] = nil },
 		"empty order":             func(d *Document) { d.Tracks[0].Order = nil },
 		"unused invalid pattern":  func(d *Document) { d.Tracks[0].Patterns["unused"] = []Step{{Note: "H4", Beats: 1}} },
@@ -125,12 +125,12 @@ func TestResourceLimits(t *testing.T) {
 		"tracks":               func(d *Document) { d.Tracks = make([]Track, MaxTracks+1) },
 		"connections":          func(d *Document) { d.Connections = make([]Connection, MaxConnections+1) },
 		"stored steps":         func(d *Document) { d.Tracks[0].Patterns["a"] = make([]Step, MaxSteps+1) },
-		"order entries":        func(d *Document) { d.Tracks[0].Order = make([]string, MaxOrderEntries+1) },
+		"order entries":        func(d *Document) { d.Tracks[0].Order = make([]OrderEntry, MaxOrderEntries+1) },
 		"repeated note events": func(d *Document) { repeatPattern(d, "A4", 1024, MaxEvents/1024+1) },
 		"repeated rests":       func(d *Document) { repeatPattern(d, ".", 1024, MaxExpandedSteps/1024+1) },
 		"aggregate events": func(d *Document) {
 			repeatPattern(d, "A4", 1024, MaxEvents/1024)
-			d.Tracks = append(d.Tracks, Track{ID: "other", Patterns: map[string][]Step{"a": {{Note: "C4", Beats: 1}}}, Order: []string{"a"}})
+			d.Tracks = append(d.Tracks, Track{ID: "other", Patterns: map[string][]Step{"a": {{Note: "C4", Beats: 1}}}, Order: Order("a")})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -154,9 +154,9 @@ func repeatPattern(d *Document, note string, count, repeats int) {
 		p[i] = Step{Note: note, Beats: 0.001}
 	}
 	d.Tracks[0].Patterns["a"] = p
-	d.Tracks[0].Order = make([]string, repeats)
+	d.Tracks[0].Order = make([]OrderEntry, repeats)
 	for i := range d.Tracks[0].Order {
-		d.Tracks[0].Order[i] = "a"
+		d.Tracks[0].Order[i] = OrderEntry{Pattern: "a"}
 	}
 }
 
@@ -192,7 +192,7 @@ func TestCompileDefaultsRestsTransposeAndClipping(t *testing.T) {
 	if len(events) != 3 {
 		t.Fatalf("got %d events, want 3: %+v", len(events), events)
 	}
-	want := []Event{{0, 3400, 880, 1}, {8000, 12000, 440 * math.Exp2(4.0/12), 0.25}, {12000, 14000, 440 * math.Exp2(4.0/12), 0}}
+	want := []Event{{0, 3400, 880, 1, nil}, {8000, 12000, 440 * math.Exp2(4.0/12), 0.25, nil}, {12000, 14000, 440 * math.Exp2(4.0/12), 0, nil}}
 	for i := range want {
 		if events[i] != want[i] {
 			t.Errorf("event %d = %+v, want %+v", i, events[i], want[i])

@@ -1,5 +1,11 @@
-import { MODULES, parameterSpec } from './rack-model.js';
-const COLORS = { audio: '#7bd2e5', pitch: '#c3e879', gate: '#f1b36e', control: '#c49df1', left: '#81dabb', right: '#f293ac' };
+import {
+  MODULES, parameterSpec, portSignal, cableSignal, connectionTrim, trimText, addableTypes, addModule, removeModule,
+  addConnection, removeConnection, setConnectionTrim, macroNodes, macroRange, addMacro, addMacroTarget, freeInputs,
+  midiMappings, removeMapping, updateMapping,
+} from './rack-model.js';
+// Okabe-Ito based hues, lifted for the dark rack: distinct under common colour-vision deficiencies.
+const COLORS = { audio: '#56b4e9', pitch: '#f0e442', gate: '#e69f00', mod: '#e58fc4', left: '#3fcf9f', right: '#a8b0ff' };
+const SIGNAL_LABELS = { audio: 'audio', pitch: 'pitch / Hz', gate: 'gate / trigger', mod: 'modulation', left: 'out L', right: 'out R' };
 const OUTPUT = '$rack-output', SCOPE = '$rack-scope';
 const CHANNELS = ['x', 'y1', 'y2', 'y3', 'y4'];
 // Matches scope-view.js COLOURS.
@@ -22,13 +28,6 @@ function split(ref) {
   const value = text(ref), dot = value.indexOf('.');
   return dot > 0 ? { id: value.slice(0, dot), port: value.slice(dot + 1) } : { id: value, port: '' };
 }
-function signal(port, type) {
-  if (port === 'left' || port === 'right') return port;
-  if (port === 'freq') return 'pitch';
-  if (['gate', 'trigger', 'reset'].includes(port)) return 'gate';
-  if (['in', 'a', 'b', 'c', 'd'].includes(port)) return 'audio';
-  return port === 'out' && !['adsr', 'constant'].includes(type) ? 'audio' : 'control';
-}
 function valueText(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? String(Number(value.toPrecision(5))) : 'invalid';
   if (typeof value === 'string') return value;
@@ -48,6 +47,8 @@ function functionIcon(doc, type, title) {
     vca: 'M6 3 L27 12 L6 21 Z M2 12 H6 M27 12 H31', pan: 'M2 12 H12 M12 12 L25 4 H30 M12 12 L25 20 H30',
     constant: 'M2 12 H30 M16 4 V20', sequence: 'M2 19 H8 V11 H15 V4 H22 V15 H30', output: 'M2 5 H21 L28 2 V9 L21 5 M2 19 H21 L28 15 V22 L21 19',
     scope: 'M2 3 H30 V21 H2 Z M4 13 C8 4 11 4 14 12 S21 21 24 12 S27 7 28 9',
+    table: 'M2 4 H30 M2 10 H30 M2 16 H30 M2 22 H30 M8 4 V22 M7 7 H20 M7 13 H25 M7 19 H14',
+    lfo: 'M2 12 C5 4 8 4 11 12 S17 20 20 12 S26 4 30 12 M2 21 H30', ahd: 'M2 20 L6 4 H14 Q18 16 30 20',
   };
   const path = doc.createElementNS(ns, 'path'); path.setAttribute('d', own(paths, type) ? paths[type] : 'M3 4 H29 V20 H3 Z M10 12 H22'); svg.append(path); return svg;
 }
@@ -79,7 +80,7 @@ export function arrangeModule(controls, inputs, outputs, extraRows = 0) {
 }
 
 /** Native patch rack. Gestures preview locally; the coordinator commits edits. */
-export function createRackView(root, { onStateChange = () => {}, onReveal = () => {}, onEditParameter = () => false, onPreviewParameter = () => {}, onCancelParameter = () => {}, onRevealParameter = () => {}, onReconnect = () => false, onProbe = () => false, onError = () => {}, onPopOutModule = () => {}, onPopInModule = () => {}, scopeScreen = null } = {}) {
+export function createRackView(root, { onStateChange = () => {}, onReveal = () => {}, onEditParameter = () => false, onPreviewParameter = () => {}, onCancelParameter = () => {}, onRevealParameter = () => {}, onReconnect = () => false, onProbe = () => false, onError = () => {}, onPopOutModule = () => {}, onPopInModule = () => {}, onEditProject = () => false, onLearnParameter = () => {}, scopeScreen = null } = {}) {
   const instance = ++instances;
   // Elements are created in the document they will live in: the rack's, or a module window's.
   let buildDoc = null;
@@ -92,6 +93,8 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   let cards = new Map(), jacks = new Map(), cableElements = [], ghost = null, measure = null, widest = 0, frame = 0, scrollFrame = 0, destroyed = false, restoring = false;
   const disposers = [], textWidths = new Map();
   let gesture = null, selectedCable = null, revision = 0, cablePreview = null, observer = null, observedWindow = null;
+  // MIDI learn: the toolbar mode, and the control the coordinator has armed. painters: "nodeIndex/name" -> repaint functions.
+  let learnMode = false, learnTarget = null, painters = new Map(), midiOpen = false;
   const currentWindow = () => root.ownerDocument.defaultView;
   const cancelFrame = value => { if (value) value.win.cancelAnimationFrame(value.id); };
   function requestFrame(callback, win = currentWindow()) { return { win, id: win.requestAnimationFrame(callback) }; }
@@ -152,17 +155,37 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   const clear = button('Clear selection', () => select(''));
   const reset = button('Reset view', () => { save({ zoom: 0.8, track: '', query: '', selected: '', scrollLeft: 0, scrollTop: 0 }); syncControls(); applyFocus(); refreshLayout(); });
   toolbar.append(brand, trackLabel, searchLabel, zoomLabel, clear, reset);
+  // Patching aids: add a module (optionally auto-routed) and MIDI learn.
+  const patchbar = el('div', 'rack-patchbar');
+  const addLabel = el('label', 'rack-field', 'Module');
+  const addType = el('select'); addType.setAttribute('aria-label', 'Module type to add'); addLabel.append(addType);
+  for (const type of addableTypes()) { const option = el('option', '', `${type} · ${shortTitle(MODULES[type].title)}`); option.value = type; addType.append(option); }
+  const addButton = button('Add module', () => addNewModule(), 'rack-add-module');
+  const autoLabel = el('label', 'rack-field rack-auto-route');
+  const autoRoute = el('input'); autoRoute.type = 'checkbox'; autoRoute.checked = true;
+  autoLabel.append(autoRoute, 'Auto-route new modules');
+  const learnButton = button('MIDI learn', () => setLearnMode(!learnMode), 'rack-learn');
+  learnButton.setAttribute('aria-pressed', 'false');
+  learnButton.title = 'MIDI learn: click a dial or macro, then move a control on a MIDI controller (Connect MIDI first)';
+  const learnHint = el('span', 'rack-learn-hint'); learnHint.setAttribute('role', 'status');
+  patchbar.append(addLabel, addButton, autoLabel, learnButton, learnHint);
+  toolbar.append(patchbar);
   const legend = el('div', 'rack-legend');
-  for (const [kind, color] of Object.entries(COLORS)) { const item = el('span', '', kind === 'pitch' ? 'pitch / Hz' : kind); item.style.setProperty('--signal', color); legend.append(item); }
+  for (const [kind, color] of Object.entries(COLORS)) { const item = el('span', '', SIGNAL_LABELS[kind]); item.dataset.signal = kind; item.style.setProperty('--signal', color); legend.append(item); }
   if (hasScope) { const item = el('span', 'rack-legend-probe', 'probe'); item.style.setProperty('--signal', CHANNEL_COLORS.y1); legend.append(item); }
+  legend.append(el('span', 'rack-legend-trim', 'trimmed (scale/offset)'));
   legend.append(el('small', '', `Drag dials ↑↓ · Shift fine · arrows adjust · click for exact JSON · select a cable, then drag either plug${hasScope ? ' · drag from a scope jack to probe' : ''} · Esc cancels`));
+  // Macro knobs and the MIDI CC map sit between the legend and the rack.
+  const controls = el('div', 'rack-controls'), macroStrip = el('section', 'rack-macros'), midiPanel = el('details', 'rack-midi-map');
+  macroStrip.setAttribute('aria-label', 'Macros'); controls.append(macroStrip, midiPanel);
+  midiPanel.addEventListener('toggle', () => { midiOpen = midiPanel.open; });
   const viewport = el('div', 'rack-viewport'); viewport.tabIndex = 0; viewport.setAttribute('role', 'region'); viewport.setAttribute('aria-label', 'Patch rack');
   const spacer = el('div', 'rack-spacer'), canvas = el('div', 'rack-canvas'), rows = el('div', 'rack-rows');
   const cables = svg('svg', 'rack-cables'); cables.setAttribute('aria-label', 'Patch cables');
   canvas.append(rows, cables); spacer.append(canvas); viewport.append(spacer);
   const inspector = el('div', 'rack-inspector'), summary = el('div', 'rack-summary'); summary.setAttribute('role', 'status');
   const details = el('div', 'rack-details'); inspector.append(summary, details);
-  root.replaceChildren(toolbar, legend, viewport, inspector);
+  root.replaceChildren(toolbar, legend, controls, viewport, inspector);
 
   listen(tracks, 'change', () => {
     save({ track: tracks.value }); applyFocus();
@@ -170,6 +193,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     if (first) cards.get(first.key).scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   listen(search, 'input', () => { save({ query: search.value }); applyFocus(); });
+  listen(autoRoute, 'change', () => save({ autoRoute: autoRoute.checked }));
   listen(zoom, 'change', () => {
     const ratio = Number(zoom.value) / state.zoom;
     save({ zoom: Number(zoom.value), scrollLeft: viewport.scrollLeft * ratio, scrollTop: viewport.scrollTop * ratio }); refreshLayout();
@@ -191,7 +215,74 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     save({ selected: key }); applyFocus();
     if (reveal) onReveal(key === OUTPUT ? '/output' : byID.get(key)?.pointer || '/nodes');
   }
-  function syncControls() { tracks.value = state.track; search.value = state.query; zoom.value = String(state.zoom); }
+  // Structural edits: the model builds a candidate, the coordinator validates and commits it.
+  async function edit(make, after) {
+    let change;
+    try { change = make(); } catch (error) { report(error); return false; }
+    const version = revision;
+    try {
+      const ok = await onEditProject(change);
+      if (ok && after && !destroyed && version !== revision) after();
+      return !!ok;
+    } catch (error) { report(error); return false; }
+  }
+  // Controls outside faceplates (macros, MIDI map, trim form) carry data-focus-key,
+  // so keyboard focus survives the rebuilds that follow a committed edit. A key
+  // not found yet (the trim form returns when the cable is reselected) waits
+  // until the end of the current task.
+  let pendingFocus = '', pendingFocusTimer = 0;
+  function focusKey() {
+    const active = root.ownerDocument.activeElement;
+    return active && root.contains(active) ? active.dataset?.focusKey || '' : '';
+  }
+  function rebuilding(rebuild) {
+    const key = focusKey() || pendingFocus;
+    rebuild();
+    if (!key || destroyed) return;
+    const doc = root.ownerDocument, active = doc.activeElement;
+    if (active && active !== doc.body && root.contains(active)) { pendingFocus = ''; return; }
+    if (active && active !== doc.body) return; // The user has moved on.
+    const fallback = key.startsWith('trim:') ? 'trim:apply' : '';
+    const target = [key, fallback].map(k => k && [...root.querySelectorAll('[data-focus-key]')].find(e => e.dataset.focusKey === k && !e.disabled)).find(Boolean);
+    if (target) { target.focus({ preventScroll: true }); pendingFocus = ''; return; }
+    pendingFocus = key;
+    const win = currentWindow();
+    win.clearTimeout(pendingFocusTimer); pendingFocusTimer = win.setTimeout(() => { pendingFocus = ''; }, 0);
+  }
+  const routeText = routes => routes.map(r => `${r.from} → ${r.to}`).join(', ');
+  function addNewModule() {
+    let added;
+    void edit(() => {
+      added = addModule(project, addType.value, { autoRoute: state.autoRoute, track: state.track });
+      const auto = !state.autoRoute ? '' : added.routes.length ? ` Auto-routed: ${routeText(added.routes)}.` : ' No automatic cables: nothing suitable was free.';
+      return { project: added.project, message: `Added ${added.id} (${shortTitle(MODULES[addType.value].title)}).${auto}` };
+    }, () => select(`node:${added.index}`));
+  }
+  function setLearnMode(on) {
+    learnMode = on;
+    learnButton.setAttribute('aria-pressed', String(on)); root.classList.toggle('is-learning', on);
+    if (!on && learnTarget) invoke(onLearnParameter, null);
+    paintLearn();
+  }
+  function learn(nodeIndex, name) {
+    if (nodeIndex === null) { report('Output gain cannot be MIDI mapped; map a mixer or VCA gain instead.'); return; }
+    invoke(onLearnParameter, { nodeIndex, name, node: nodes[nodeIndex]?.id });
+  }
+  const learnKey = (nodeIndex, name) => `${nodeIndex}/${name}`;
+  function paintLearn() {
+    // The target is keyed by node id; draw it on that id's (first) node.
+    const armedNode = learnTarget && [...firstByID.values()].find(n => n.id === learnTarget.node);
+    const key = armedNode && learnKey(armedNode.index, learnTarget.name);
+    const docs = new Set([root.ownerDocument, ...[...renderedHosts].map(host => host.ownerDocument)]);
+    for (const doc of docs) for (const control of doc.querySelectorAll('[data-learn-key]')) control.classList.toggle('is-learn-armed', control.dataset.learnKey === key);
+    learnHint.textContent = learnTarget ? `Move a MIDI control to map ${learnTarget.node}.${learnTarget.name}` : learnMode ? 'MIDI learn: click a dial or macro' : '';
+  }
+  function addPainter(nodeIndex, name, paint) {
+    const key = learnKey(nodeIndex, name);
+    if (!painters.has(key)) painters.set(key, new Set());
+    painters.get(key).add(paint);
+  }
+  function syncControls() { tracks.value = state.track; search.value = state.query; zoom.value = String(state.zoom); autoRoute.checked = state.autoRoute; }
   function nodeTitle(key) {
     if (key === OUTPUT) return 'Stereo output';
     if (key === SCOPE) return 'Oscilloscope';
@@ -203,7 +294,12 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     if (end.key === SCOPE) return `${end.port.toUpperCase()}${full ? ' [Oscilloscope]' : ''}`;
     return `${end.port || '?'} ${end.id || '?'}${full ? ` [${nodeTitle(end.key)}]` : ''}`;
   }
-  function caption(edge) { edge.caption = `${endCaption(edge.from, true)} → ${endCaption(edge.to, true)}`; edge.shortCaption = `${endCaption(edge.from, false)} → ${endCaption(edge.to, false)}`; return edge; }
+  function caption(edge) {
+    const trim = edge.trim?.trimmed ? ` (${trimText(edge.trim)})` : '';
+    edge.caption = `${endCaption(edge.from, true)} → ${endCaption(edge.to, true)}${trim}`; edge.shortCaption = `${endCaption(edge.from, false)} → ${endCaption(edge.to, false)}${trim}`;
+    if (trim) edge.label += trim;
+    return edge;
+  }
   function makeModel() {
     nodes = array(project.nodes).map((raw, index) => {
       const node = object(raw), id = text(node.id), type = text(node.type);
@@ -218,7 +314,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       const parsed = split(ref), node = ids.get(parsed.id);
       return { ...parsed, key: node?.key, valid: !!node && portNames(node, direction).includes(parsed.port), direction };
     }
-    edges = array(project.connections).map((c, index) => caption({ connectionIndex: index, from: endpoint(object(c).from, 'output'), to: endpoint(object(c).to, 'input'), pointer: `/connections/${index}`, label: `${text(object(c).from) || '?'} → ${text(object(c).to) || '?'}` }));
+    edges = array(project.connections).map((c, index) => caption({ connectionIndex: index, trim: connectionTrim(c), from: endpoint(object(c).from, 'output'), to: endpoint(object(c).to, 'input'), pointer: `/connections/${index}`, label: `${text(object(c).from) || '?'} → ${text(object(c).to) || '?'}` }));
     for (const channel of ['left', 'right']) {
       const ref = object(project.output)[channel];
       if (typeof ref === 'string' && ref) edges.push(caption({ outputChannel: channel, from: endpoint(ref, 'output'), to: { key: OUTPUT, id: 'output', port: channel, direction: 'input', valid: true }, pointer: `/output/${channel}`, label: `${ref} → output.${channel}` }));
@@ -302,6 +398,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       }
     };
     param.dataset.parameter = name;
+    if (nodeIndex !== null) { param.dataset.learnKey = learnKey(nodeIndex, name); addPainter(nodeIndex, name, paint); }
     param.setAttribute('aria-label', `${node.id}: ${name}. Drag vertically or use arrows; Shift fine. Click to reveal exact JSON.${edges.some(e => e.to.key === node.key && e.to.port === name) ? ' Patched input overrides this base value.' : ''}`);
     if (spec) {
       param.setAttribute('role', 'slider'); param.setAttribute('aria-valuemin', spec.min); param.setAttribute('aria-valuemax', spec.max); paint(value);
@@ -327,6 +424,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
           if (cancelled || (dragged && value === previous)) {
             paint(previous); invoke(onCancelParameter, { nodeIndex, name, value: previous });
           } else if (dragged) void commit(previous);
+          else if (learnMode) learn(nodeIndex, name);
           else invoke(onRevealParameter, change());
         });
       });
@@ -338,7 +436,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
         paint(normalize(increment(value, sign * (event.shiftKey && !spec.integer ? .1 : 1)))); void commit(previous);
       });
     }
-    param.addEventListener('click', event => { if (!event.detail || !spec) invoke(onRevealParameter, change()); });
+    param.addEventListener('click', event => { if (!event.detail || !spec) { if (learnMode) learn(nodeIndex, name); else invoke(onRevealParameter, change()); } });
   }
   function selectCable(edge) { selectedCable = edge; state = { ...state, selected: '' }; save({ selected: '' }); applyFocus(); }
   function hoveredJack(e, targets) {
@@ -409,7 +507,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   // Window faceplate jacks only select and reveal (cables cannot cross windows).
   function makeJack(node, direction, port, valid = true, live = true) {
     const connected = edges.filter(e => (direction === 'input' ? e.to : e.from).key === node.key && (direction === 'input' ? e.to : e.from).port === port);
-    const color = COLORS[signal(port, node.type)];
+    const color = COLORS[node.key === OUTPUT ? port : portSignal(node.type, port, direction)] || COLORS.audio;
     const fallback = own(object(node.params), port) ? node.params[port] : node.spec.inputs[port];
     const reveal = () => {
       if (node.key === OUTPUT) onReveal(`/output/${port}`);
@@ -516,6 +614,8 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       param.title = `${name}: ${valueText(value)} (${own(actual, name) ? 'project value' : 'default'}${patched ? '; replaced by patched input during rendering' : ''})`;
       const dial = el('span', 'rack-dial'); dial.setAttribute('aria-hidden', 'true'); dial.style.setProperty('--angle', `${dialPosition(name, value, clamp(number(project.sample_rate, 44100), 8000, 96000), node.type)}deg`);
       param.append(dial, el('span', 'rack-param-name', node.type === 'mixer' && name.startsWith('gain_') ? `GAIN ${name.slice(-1).toUpperCase()}` : name.replaceAll('_', ' ')), el('strong', 'rack-param-value', valueText(value)), el('small', 'rack-param-source', patched ? 'PATCHED' : own(actual, name) ? 'SET' : 'DEFAULT'));
+      const mapped = midiMappings(project).find(m => m.node === node.id && m.param === name && firstByID.get(node.id) === node);
+      if (mapped) { param.append(el('small', 'rack-param-cc', `CC${mapped.cc}`)); param.title += ` · MIDI CC ${mapped.cc}`; }
       wireControl(param, node, name, value, parameterSpec(node.type, name, number(project.sample_rate, 44100)));
       params.append(param);
     }
@@ -649,7 +749,17 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     hit.addEventListener('keydown', event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); selectCable(edge); } });
     group.style.setProperty('--signal', edge.probeChannel ? CHANNEL_COLORS[edge.probeChannel] : COLORS[kind] || COLORS.audio);
     if (edge.probeChannel) { group.classList.add('is-probe'); group.dataset.channel = edge.probeChannel; }
+    else group.dataset.signal = kind;
     group.append(defs, shadow, wire, label, hit);
+    // Trimmed cables carry a marker at their midpoint showing scale/offset.
+    let trimMarker = null;
+    if (edge.trim?.trimmed) {
+      group.dataset.trimmed = 'true';
+      trimMarker = svg('g', 'rack-cable-trim'); trimMarker.setAttribute('aria-hidden', 'true');
+      const box = svg('rect'), value = svg('text'); value.textContent = trimText(edge.trim);
+      box.setAttribute('height', '13'); box.setAttribute('rx', '3'); value.setAttribute('dy', '4');
+      trimMarker.append(box, value); group.append(trimMarker);
+    }
     const handles = {};
     for (const end of handleEnds) {
       const handle = svg('circle', 'rack-cable-end'); handle.dataset.end = end; handle.setAttribute('r', '8');
@@ -658,12 +768,14 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       group.append(handle); handles[end] = handle;
     }
     cables.append(group);
-    const item = { edge, group, shadow, wire, hit, handles, label, textPath, labelPath };
+    const item = { edge, group, shadow, wire, hit, handles, label, textPath, labelPath, trimMarker };
     cableElements.push(item);
     return item;
   }
-  function render() {
+  function render() { rebuilding(renderNow); }
+  function renderNow() {
     cards = new Map(); windows = new Map(); jacks = new Map(); cableElements = []; widest = 0; rows.replaceChildren(); cables.replaceChildren(); tracks.replaceChildren();
+    painters = new Map(); renderControls();
     const popped = [];
     const place = node => { const host = hostFor(node); if (!host) return node.key === SCOPE ? makeScopeCard() : makeCard(node); popped.push([node, host]); return makeStub(node); };
     const trackIDs = [...new Set([...array(project.tracks).map(t => text(object(t).id)), ...nodes.filter(n => n.type === 'sequence').map(n => text(n.track))].filter(Boolean))];
@@ -692,7 +804,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     for (const [node, host] of popped) renderWindow(node, host);
     if (!nodes.length) rows.prepend(el('p', 'rack-empty', 'No modules yet. Add nodes and connections in the JSON editor to build the rack.'));
     for (const edge of edges) {
-      const kind = edge.to.key === OUTPUT ? edge.to.port : signal(edge.to.port, byID.get(edge.to.key)?.type);
+      const kind = edge.to.key === OUTPUT ? edge.to.port : cableSignal(byID.get(edge.from.key)?.type, edge.from.port, byID.get(edge.to.key)?.type, edge.to.port);
       cableGroup(edge, kind, edge.outputChannel ? ['from'] : ['from', 'to']);
     }
     for (const probe of probes) cableGroup(probe, 'probe', ['from']);
@@ -702,7 +814,101 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       ghost.group.classList.add('is-probe', 'is-ghost'); ghost.group.style.display = 'none'; ghost.group.append(ghost.shadow, ghost.wire); cables.append(ghost.group);
     }
     measure = svg('text', 'rack-cable-label'); measure.classList.add('rack-cable-measure'); measure.setAttribute('visibility', 'hidden'); measure.setAttribute('aria-hidden', 'true'); cables.append(measure);
-    syncControls(); applyFocus(); refreshLayout();
+    syncControls(); applyFocus(); paintLearn(); refreshLayout();
+  }
+  // A <select> of free inputs grouped by module; '' is the placeholder.
+  function inputPicker(label, placeholder) {
+    const select = el('select'); select.setAttribute('aria-label', label);
+    const none = el('option', '', placeholder); none.value = ''; select.append(none);
+    let group = null;
+    for (const ref of freeInputs(project)) {
+      const id = ref.slice(0, ref.indexOf('.'));
+      if (group?.label !== id) { group = el('optgroup'); group.label = id; select.append(group); }
+      const option = el('option', '', ref); option.value = ref; group.append(option);
+    }
+    return select;
+  }
+  // Macro knobs: constant nodes that feed cables. A knob edits the node's value
+  // through the same preview/commit callbacks as a rack dial.
+  function makeMacro(macro) {
+    const box = el('div', 'rack-macro'), range = macroRange(macro.value), nodeIndex = macro.index, name = 'value';
+    box.dataset.nodeKey = `node:${nodeIndex}`; box.dataset.learnKey = learnKey(nodeIndex, name);
+    const head = button(macro.id, () => { if (learnMode) learn(nodeIndex, name); else select(`node:${nodeIndex}`, true); }, 'rack-macro-name');
+    head.dataset.focusKey = `macro-name:${macro.id}`;
+    head.title = learnMode ? `MIDI learn ${macro.id}` : `Select ${macro.id} in the rack`;
+    const knob = el('input', 'rack-macro-knob'); knob.type = 'range'; knob.min = range.min; knob.max = range.max; knob.step = (range.max - range.min) / 1000;
+    knob.value = macro.value; knob.setAttribute('aria-label', `Macro ${macro.id}`); knob.dataset.focusKey = `macro-knob:${macro.id}`;
+    const out = el('output', 'rack-macro-value', valueText(macro.value));
+    const mapped = midiMappings(project).find(m => m.node === macro.id && m.param === name);
+    const targets = el('small', 'rack-macro-targets', `→ ${macro.targets.join(', ')}${mapped ? ` · CC${mapped.cc}` : ''}`);
+    let committed = macro.value, previewFrame = 0, version = revision;
+    const paint = value => { knob.value = value; out.textContent = valueText(value); knob.setAttribute('aria-valuetext', valueText(value)); };
+    addPainter(nodeIndex, name, paint);
+    const current = () => Number(Number(knob.value).toPrecision(10));
+    knob.addEventListener('pointerdown', event => { if (learnMode) { event.preventDefault(); learn(nodeIndex, name); } });
+    knob.addEventListener('input', () => {
+      out.textContent = valueText(current());
+      if (!previewFrame) previewFrame = requestFrame(() => { previewFrame = 0; if (!destroyed) invoke(onPreviewParameter, { nodeIndex, name, value: current() }); }, knob.ownerDocument.defaultView);
+    });
+    knob.addEventListener('change', async () => {
+      cancelFrame(previewFrame); previewFrame = 0;
+      const value = current(), previous = committed;
+      if (value === previous) return;
+      const rollback = () => { if (version === revision && !destroyed) paint(previous); invoke(onCancelParameter, { nodeIndex, name, value: previous }); };
+      try { if (await onEditParameter({ nodeIndex, name, value })) committed = value; else rollback(); }
+      catch (error) { rollback(); report(error); }
+    });
+    box.append(head, knob, out, targets);
+    return box;
+  }
+  function renderControls() {
+    const macros = macroNodes(project);
+    const title = el('h3', 'rack-controls-title', 'Macros');
+    const knobs = el('div', 'rack-macro-list');
+    if (!macros.length) knobs.append(el('p', 'rack-note', 'No macros yet. A macro is a constant module feeding cables; one knob can drive several inputs, each scaled by its cable trim.'));
+    knobs.append(...macros.map(makeMacro));
+    const form = el('div', 'rack-macro-add'), target = inputPicker('Input for a macro', 'Free input…');
+    const create = button('New macro', () => {
+      if (!target.value) { report('Choose a free input for the new macro.'); return; }
+      let added;
+      void edit(() => { added = addMacro(project, target.value); return { project: added.project, message: `Macro ${added.id} now drives ${target.value}; its cable trim maps the knob's 0–1 onto that input.` }; });
+    }, 'rack-macro-create');
+    form.append(target, create);
+    if (macros.length) {
+      const which = el('select'); which.setAttribute('aria-label', 'Macro to patch');
+      for (const macro of macros) { const option = el('option', '', macro.id); option.value = macro.id; which.append(option); }
+      const patch = button('Patch macro', () => {
+        if (!target.value) { report('Choose a free input to patch the macro into.'); return; }
+        void edit(() => ({ project: addMacroTarget(project, which.value, target.value), message: `Macro ${which.value} now also drives ${target.value}.` }));
+      }, 'rack-macro-patch');
+      form.append(which, patch);
+    }
+    macroStrip.replaceChildren(title, knobs, form);
+    // MIDI CC map: one row per mapping with its range, channel and a remove button.
+    const mappings = midiMappings(project);
+    midiPanel.replaceChildren(el('summary', '', `MIDI map (${mappings.length})`));
+    midiPanel.open = midiOpen;
+    if (!mappings.length) midiPanel.append(el('p', 'rack-note', 'No MIDI mappings. Press MIDI learn, click a dial or macro, then move a control on your MIDI controller (Connect MIDI under Live input).'));
+    const ids = new Set(nodes.map(n => n.id));
+    for (const m of mappings) {
+      const row = el('div', 'rack-midi-row'); row.dataset.index = m.index;
+      row.append(el('strong', '', `CC ${m.cc}`));
+      const channel = el('select'); channel.setAttribute('aria-label', `CC ${m.cc} channel`);
+      for (let c = -1; c < 16; c++) { const option = el('option', '', c < 0 ? 'any ch' : `ch ${c + 1}`); option.value = c; channel.append(option); }
+      channel.value = String(m.channel ?? -1);
+      const rowKey = `midi:${m.node}.${m.param}`; channel.dataset.focusKey = `${rowKey}:channel`;
+      channel.addEventListener('change', () => { void edit(() => ({ project: updateMapping(project, m.index, { channel: Number(channel.value) < 0 ? null : Number(channel.value) }), message: `CC ${m.cc} channel updated.` })); });
+      const target = el('span', 'rack-midi-target', `→ ${m.node}.${m.param}${ids.has(m.node) ? '' : ' (missing)'}`);
+      const bound = key => {
+        const input = el('input'); input.type = 'number'; input.step = 'any'; input.value = m[key]; input.setAttribute('aria-label', `CC ${m.cc} ${key}`); input.dataset.focusKey = `${rowKey}:${key}`;
+        input.addEventListener('change', () => { void edit(() => ({ project: updateMapping(project, m.index, { [key]: Number(input.value) }), message: `CC ${m.cc} ${key} set to ${input.value}.` })); });
+        const label = el('label', 'rack-field', key); label.append(input); return label;
+      };
+      const remove = button('Remove', () => { void edit(() => ({ project: removeMapping(project, m.index), message: `MIDI mapping CC ${m.cc} → ${m.node}.${m.param} removed.` })); }, 'rack-midi-remove');
+      remove.setAttribute('aria-label', `Remove CC ${m.cc} → ${m.node}.${m.param}`);
+      row.append(channel, target, bound('min'), bound('max'), remove);
+      midiPanel.append(row);
+    }
   }
   function matches(key) {
     const query = state.query.trim().toLowerCase();
@@ -711,7 +917,8 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     return (!state.track || ownership.get(key)?.has(state.track)) && (!query || `${node?.id || 'Stereo output'} ${node?.type || 'output'}`.toLowerCase().includes(query));
   }
   function allCables() { return [...edges, ...probes]; }
-  function applyFocus() {
+  function applyFocus() { rebuilding(applyFocusNow); }
+  function applyFocusNow() {
     const selected = state.selected, related = new Set(selected ? [selected] : []);
     for (const edge of allCables()) if (edge.from.key === selected || edge.to.key === selected) { related.add(edge.from.key); related.add(edge.to.key); }
     for (const [key, card] of cards) {
@@ -758,10 +965,13 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       const list = el('div', 'rack-route-list');
       for (const e of routes) list.append(button(e.label, () => selectCable(e), 'rack-route'));
       details.append(list);
+      if (node) details.append(nodeActions(node));
     } else if (selectedCable?.probeChannel) {
       const row = el('div', 'rack-detail-title');
       row.append(el('strong', '', selectedCable.caption), unplugButton(selectedCable), button('Reveal probe JSON ↗', () => onReveal(selectedCable.pointer)));
       details.append(row, el('p', 'rack-note', 'Drag the highlighted plug at the module end to another jack, or drop it on empty space to unplug. Delete/Backspace also unplugs. Probes never change the sound.'));
+    } else if (selectedCable?.connectionIndex !== undefined) {
+      details.append(el('strong', '', selectedCable.label), el('p', 'rack-note', 'Drag either highlighted plug to a compatible jack. Select a different cable below to disambiguate fan-out.'), trimEditor(selectedCable), button('Reveal cable JSON ↗', () => onReveal(selectedCable.pointer)));
     } else if (selectedCable) {
       details.append(el('strong', '', selectedCable.label), el('p', 'rack-note', selectedCable.outputChannel ? 'Drag the highlighted source plug to an output jack. The stereo bus destination is fixed.' : 'Drag either highlighted plug to a compatible jack. Select a different cable below to disambiguate fan-out.'), button('Reveal cable JSON ↗', () => onReveal(selectedCable.pointer)));
     } else details.append(el('p', 'rack-note', `Select a faceplate to trace connections, or a cable to move its plugs. Dials preview configured/base values while dragging and commit on release.${hasScope ? ' Drag from an oscilloscope jack to probe any jack.' : ''}`));
@@ -780,6 +990,46 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       }
       details.append(errors);
     }
+  }
+  // Cable trim (CV trim): the input receives source × scale + offset.
+  function trimEditor(edge) {
+    const index = edge.connectionIndex, form = el('form', 'rack-trim');
+    const field = (name, value) => {
+      const input = el('input'); input.type = 'number'; input.step = 'any'; input.required = true; input.value = value; input.name = name; input.dataset.focusKey = `trim:${name}`;
+      input.setAttribute('aria-label', `Cable ${name}`);
+      const label = el('label', 'rack-field', name); label.append(input); return [label, input];
+    };
+    const [scaleLabel, scale] = field('scale', edge.trim.scale), [offsetLabel, offset] = field('offset', edge.trim.offset);
+    const apply = el('button', 'rack-trim-apply', 'Apply trim'); apply.type = 'submit'; apply.dataset.focusKey = 'trim:apply';
+    const reselect = () => { const again = edges.find(e => e.connectionIndex === index); if (again) selectCable(again); };
+    const commit = (trim, message) => void edit(() => ({ project: setConnectionTrim(project, index, trim), message }), reselect);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const trim = { scale: Number(scale.value), offset: Number(offset.value) };
+      commit(trim, `${edge.from.id}.${edge.from.port} → ${edge.to.id}.${edge.to.port} now sends source × ${trim.scale} + ${trim.offset}.`);
+    });
+    const resetTrim = button('Reset', () => commit({ scale: 1, offset: 0 }, 'Cable trim reset to × 1 + 0.'), 'rack-trim-reset');
+    resetTrim.disabled = !edge.trim.trimmed; resetTrim.dataset.focusKey = 'trim:reset';
+    const remove = button('Remove cable', () => void edit(() => ({ project: removeConnection(project, index), message: `Cable ${edge.from.id}.${edge.from.port} → ${edge.to.id}.${edge.to.port} removed.` })), 'rack-remove-cable');
+    form.append(el('span', 'rack-trim-formula', 'input = source × scale + offset'), scaleLabel, offsetLabel, apply, resetTrim, remove);
+    return form;
+  }
+  // Patch a new cable from a selected module, or remove the module.
+  function nodeActions(node) {
+    const box = el('div', 'rack-node-actions'), outputs = node.spec.outputs || ['out'];
+    const from = el('select'); from.setAttribute('aria-label', 'Output to patch');
+    for (const port of outputs) { const option = el('option', '', `${node.id}.${port}`); option.value = `${node.id}.${port}`; from.append(option); }
+    const to = inputPicker('Input to patch into', 'to free input…');
+    const add = button('Add cable', () => {
+      if (!to.value) { report('Choose a free input for the new cable.'); return; }
+      void edit(() => ({ project: addConnection(project, from.value, to.value), message: `Cable ${from.value} → ${to.value} added.` }), () => select(node.key));
+    }, 'rack-add-cable');
+    const remove = button('Remove module', () => void edit(() => {
+      const removed = removeModule(project, node.index);
+      return { project: removed.project, message: `Removed ${removed.id} and ${removed.cables} cable${removed.cables === 1 ? '' : 's'}.` };
+    }), 'rack-remove-module');
+    box.append(from, to, add, remove);
+    return box;
   }
   function textWidth(value) {
     if (textWidths.has(value)) return textWidths.get(value);
@@ -842,6 +1092,12 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       shadow.setAttribute('d', d); wire.setAttribute('d', d); hit.setAttribute('d', hitCurve(a, b, sag));
       for (const [end, handle] of Object.entries(handles)) { const point = end === 'from' ? a : b; handle.setAttribute('cx', point.x); handle.setAttribute('cy', point.y); }
       placeLabel(item, a, b, sag, index);
+      if (item.trimMarker) {
+        // Bezier midpoint (t = 0.5) of the hanging curve.
+        const [box, value] = item.trimMarker.children, width = textWidth(value.textContent) + 8;
+        item.trimMarker.setAttribute('transform', `translate(${(a.x + b.x) / 2} ${(a.y + b.y) / 2 + 0.75 * sag})`);
+        box.setAttribute('x', -width / 2); box.setAttribute('y', '-6.5'); box.setAttribute('width', width);
+      }
     });
     if (ghost) {
       const target = cablePreview?.probeChannel && !cablePreview.edge && positions.get(jackKey(SCOPE, 'input', cablePreview.probeChannel));
@@ -874,8 +1130,11 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       gesture?.cancel(); revision++; selectedCable = null;
       project = object(next); view = object(view);
       const z = number(view.zoom, 0.8);
-      state = { zoom: [0.5, 0.65, 0.8, 1, 1.2, 1.5].includes(z) ? z : 0.8, track: text(view.track), query: text(view.query), selected: text(view.selected), scrollLeft: Math.max(0, number(view.scrollLeft, 0)), scrollTop: Math.max(0, number(view.scrollTop, 0)) };
-      makeModel(); if (!byID.has(state.selected) && state.selected !== OUTPUT && !(hasScope && state.selected === SCOPE)) state.selected = ''; loaded = true; render();
+      state = { autoRoute: view.autoRoute !== false, zoom: [0.5, 0.65, 0.8, 1, 1.2, 1.5].includes(z) ? z : 0.8, track: text(view.track), query: text(view.query), selected: text(view.selected), scrollLeft: Math.max(0, number(view.scrollLeft, 0)), scrollTop: Math.max(0, number(view.scrollTop, 0)) };
+      makeModel();
+      // An armed MIDI learn target never carries over to another project or a removed node.
+      if (learnTarget && (learnTarget.projectID !== text(project.id) || !firstByID.has(learnTarget.node))) learnTarget = null;
+      if (!byID.has(state.selected) && state.selected !== OUTPUT && !(hasScope && state.selected === SCOPE)) state.selected = ''; loaded = true; render();
     },
     /** Map<module id ('$scope' for the oscilloscope), host element> of open module windows. */
     setDetached(map) {
@@ -885,6 +1144,19 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       gesture?.cancel(); render();
     },
     refreshLayout,
-    destroy() { destroyed = true; gesture?.cancel(); releaseHosts(); observer?.disconnect(); observedWindow?.removeEventListener('resize', refreshLayout); cancelFrame(frame); cancelFrame(scrollFrame); disposers.forEach(dispose => dispose()); root.replaceChildren(); root.classList.remove('rack-view', 'is-probing'); },
+    /** Show the control armed for MIDI learn ({nodeIndex, name}), or none. */
+    setMidiLearn(target) {
+      if (destroyed) return;
+      const id = text(target?.node) || (Number.isInteger(target?.nodeIndex) ? nodes[target.nodeIndex]?.id : '');
+      learnTarget = target && id ? { projectID: text(project.id), node: id, name: text(target.name) } : null;
+      if (learnTarget && !learnMode) { learnMode = true; learnButton.setAttribute('aria-pressed', 'true'); root.classList.add('is-learning'); }
+      paintLearn();
+    },
+    /** Move controls without callbacks (e.g. from MIDI CCs): [{nodeIndex, name, value}]. */
+    showParameters(changes) {
+      if (destroyed) return;
+      for (const { nodeIndex, name, value } of array(changes)) painters.get(learnKey(nodeIndex, name))?.forEach(paint => paint(value));
+    },
+    destroy() { destroyed = true; currentWindow().clearTimeout(pendingFocusTimer); gesture?.cancel(); releaseHosts(); observer?.disconnect(); observedWindow?.removeEventListener('resize', refreshLayout); cancelFrame(frame); cancelFrame(scrollFrame); disposers.forEach(dispose => dispose()); root.replaceChildren(); root.classList.remove('rack-view', 'is-probing'); },
   };
 }

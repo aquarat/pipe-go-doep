@@ -32,6 +32,15 @@ func Clone(m Module) Module {
 	case *bitcrusher:
 		c := *m
 		return &c
+	case *table:
+		c := *m
+		return &c
+	case *lfo:
+		c := *m
+		return &c
+	case *ahd:
+		c := *m
+		return &c
 	default:
 		panic("dsp: unsupported state clone")
 	}
@@ -57,6 +66,12 @@ func StateBytes(m Module) int64 {
 		n = unsafe.Sizeof(*m) + (uintptr(len(m.buffer))*8+8191)/8192*8192
 	case *bitcrusher:
 		n = unsafe.Sizeof(*m)
+	case *table:
+		n = unsafe.Sizeof(*m)
+	case *lfo:
+		n = unsafe.Sizeof(*m)
+	case *ahd:
+		n = unsafe.Sizeof(*m)
 	default:
 		panic("dsp: unsupported state size")
 	}
@@ -81,6 +96,13 @@ type Parameters struct {
 	table                  [32]float64
 	width                  uint
 	initial                uint16
+	// table, lfo and ahd. Row data, loop points, shapes and modes are discrete.
+	rows               [MaxRows]Row
+	ratio              [MaxRows]float64
+	length, loop, hold int
+	step, period       float64
+	shape, mode        int
+	exponential        bool
 }
 
 func CaptureParameters(m Module) Parameters {
@@ -93,6 +115,12 @@ func CaptureParameters(m Module) Parameters {
 		return Parameters{table: m.table}
 	case *noise:
 		return Parameters{width: m.width, initial: m.initial}
+	case *table:
+		return Parameters{rows: m.rows, ratio: m.ratio, length: m.length, loop: m.loop, step: m.step}
+	case *lfo:
+		return Parameters{shape: m.shape, mode: m.mode, period: m.period}
+	case *ahd:
+		return Parameters{attack: m.attack, hold: m.hold, decay: m.decay, exponential: m.exponential}
 	default:
 		return Parameters{}
 	}
@@ -131,5 +159,24 @@ func RampParameters(m Module, from, to Parameters, fraction float64) {
 				m.register = 1
 			}
 		}
+	case *table:
+		// The current row keeps its start; only its remaining time stretches.
+		step := lerp(from.step, to.step)
+		m.due += step - m.step
+		m.step = step
+		m.rows, m.ratio, m.length, m.loop = to.rows, to.ratio, to.length, to.loop
+		if m.row >= m.length {
+			m.row = m.length - 1
+		}
+	case *lfo:
+		if m.mode == lfoOnce && to.mode != lfoOnce {
+			m.frozen = false
+		}
+		m.shape, m.mode, m.period = to.shape, to.mode, to.period
+	case *ahd:
+		m.attack = max(1, int(math.Round(lerp(float64(from.attack), float64(to.attack)))))
+		m.hold = int(math.Round(lerp(float64(from.hold), float64(to.hold))))
+		m.decay = int(math.Round(lerp(float64(from.decay), float64(to.decay))))
+		m.exponential = to.exponential
 	}
 }

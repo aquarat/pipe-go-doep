@@ -55,7 +55,7 @@ note events. These operations use only the Go standard library.
 | --- | --- |
 | `version` | Must be integer `1`. |
 | `id` | Optional project UUID; absent/empty means a legacy document without identity. |
-| `_ui` | Optional editor metadata: `tree_expanded` and `scope`. |
+| `_ui` | Optional editor metadata: `tree_expanded`, `scope` and `midi_map`. |
 | `title` | Optional display text, at most 1024 UTF-8 bytes. |
 | `sample_rate` | Integer, 8000–96000 samples/second inclusive. |
 | `bpm` | Finite tempo, 1–1000 beats/minute inclusive. |
@@ -147,12 +147,39 @@ rendered audio.
 Display settings (timebase, scales, trigger, persistence) are browser view
 state, not `_ui`.
 
+### MIDI CC mappings
+
+`_ui.midi_map` maps MIDI control changes onto node parameters for the
+workbench's MIDI learn (see [live-input.md](live-input.md#midi-cc-mapping)). It
+never affects rendering.
+
+```json
+"_ui": {"midi_map": [{"cc": 74, "channel": 0, "node": "lead_filter", "param": "cutoff", "min": 200, "max": 4000}]}
+```
+
+At most 128 entries. `cc` is 0–127; `channel` is 0–15, or omitted for any
+channel; `node` and `param` are identifiers; `min` and `max` are finite numbers
+in −1e9–1e9 (CC 0 gives `min`, CC 127 gives `max`; `min > max` inverts). A
+mapping to a node or parameter that does not exist is valid and ignored.
+
 ## Tracks and pitches
 
-Each track has `id`, a nonempty `patterns` map, a nonempty `order` array, and an
-optional integer `transpose` (semitones, default 0, range −127–127). Each pattern
-is a nonempty step array. `order` names existing patterns in playback order:
+Each track has `id`, a nonempty `patterns` map, a nonempty `order` array, an
+optional integer `transpose` (semitones, default 0, range −127–127) and an
+optional `groove` (see [Grooves](#grooves)). Each pattern is a nonempty step
+array. `order` names existing patterns in playback order:
 `["verse", "verse", "chorus"]` plays the verse twice. There is no implicit loop.
+
+An order entry is either a pattern name or an object with a per-entry transpose,
+like an M8 chain transpose: `{"pattern": "verse", "transpose": 5}`. `transpose`
+is an integer −48–48 (default 0) added to the track transpose, so one pattern
+can be reused over a chord progression. Unknown keys are rejected. Every written
+pitch of the pattern and its final pitch (written + track + entry transpose) must
+lie in MIDI 0–127; validation reports the offending order entry. Go represents
+entries as `score.OrderEntry{Pattern, Transpose}` and writes a plain string when
+the transpose is zero; `score.Order("a", "b")` builds plain entries. Browser code
+reads entries through `orderPattern`/`orderTranspose` in
+`internal/workbench/static/score-model.js`.
 Tracks begin at beat zero; use rests for an initial offset. Playback after the
 last ordered pattern is silent at the sequence gate, even if document beats
 remain. All tracks share the document tempo and musical end.
@@ -173,8 +200,87 @@ Each step has:
   of 1 sustains to the next step; 0 produces no event. Gates above 1 are rejected
   to preserve monophony. `null` velocity or gate has the same meaning as omission.
 
-Rest steps' optional velocity/gate fields are validated but have no audible
+- `fx`: optional per-step effects, see [Step effects](#step-effects).
+
+Rest steps' optional velocity/gate/fx fields are validated but have no audible
 effect. Pitch conversion uses equal temperament: `440 * 2^((MIDI - 69) / 12)` Hz.
+
+## Step effects
+
+`fx` is an object of optional effect keys inspired by the Dirtywave M8's ARP,
+PSL, PVB, RET, DEL, KIL, CHA and NTH commands. Unknown keys are rejected; on
+rests `fx` is validated and ignored.
+
+```json
+{"note": "C4", "beats": 0.5, "fx": {"arp": [0, 4, 7], "arp_speed": 0.125, "chance": 0.75}}
+```
+
+| Key | Type / range | Meaning |
+| --- | --- | --- |
+| `arp` | 1–8 integers, each −48–48 | Semitone offsets cycled while the note sounds (pitch only; no retrigger). |
+| `arp_speed` | beats, 0.001–4, default 0.0625 | Time per arp entry. |
+| `slide` | beats, 0–5000 | Glide from the track's previously sounding pitch to this note over this time, linear in semitones. No previous note: no glide. |
+| `vibrato_depth` | semitones, 0–12 | Peak depth of a sine pitch modulation. |
+| `vibrato_rate` | Hz, 0–50, default 6 | Vibrato rate; phase 0 at the note onset. |
+| `retrigger` | integer 1–64 | Play the note this many times, evenly across its sounding length. Each hit is its own event with a trigger pulse; adjacent hits share boundaries, so the gate stays high and the trigger retriggers envelopes. |
+| `delay` | beats, ≥ 0 and < the step's `beats` | Start the note late. The step length is unchanged and the gate end stays put, so the gate shortens; a delay past the gate end silences the note. |
+| `cut` | beats, > 0 (≤ 5000) | End the gate this long after the (delayed) onset, if earlier than the gate would end anyway. |
+| `chance` | 0–1, default 1 | Probability the note plays, decided deterministically (below). |
+| `every` | integer 1–64 | Play only on some passes of this pattern (below). |
+| `every_offset` | integer 0–63, < `every`, default 0 | Which pass of `every` plays. |
+
+Integer keys reject fractional JSON numbers. All times in beats convert to
+samples at the document tempo; the groove warps step boundaries only, not
+`arp_speed` or `slide` durations.
+
+**Chance** rolls `u = chanceRoll(seed, track id, order-entry index, step index)`
+in [0, 1) and plays when `u < chance`: FNV-1a over the track id, XORed with the
+document `seed` and the (index + 1) of the order entry and step multiplied by
+two odd constants, then a SplitMix64 finaliser (`internal/score/fx.go`). The
+same score therefore always makes the same choices; changing `seed` changes them.
+
+**Every** counts the passes of the step's pattern in this track's order
+(0-based, counting only entries naming this pattern, whatever their transpose).
+The note plays when `pass mod every == every_offset`: `{"every": 2,
+"every_offset": 1}` plays on the second, fourth, … pass.
+
+Chance and every are decided per step before delay, cut and retrigger. A note
+they skip produces no events and does not count as the previous pitch for a
+later slide.
+
+**Pitch effects** (arp, slide, vibrato) compile into the event as `PitchFX`;
+`Event.PitchAt(sample)` is the frequency at an absolute sample:
+
+```text
+t      = sample − origin            (origin: the step's delayed onset sample)
+base   = from × (to/from)^(t/slide)  while t < slide samples, else to
+pitch  = base × 2^(arp[floor(t / arpSamples) mod len] / 12)
+             × 2^(vibrato_depth × sin(2π × rate × t / sampleRate) / 12)
+```
+
+All retrigger hits of a step share one `PitchFX`, so arp and vibrato phase run
+on across hits instead of restarting. The slide's `from` is the previous
+emitted event's `PitchAt(origin − 1)`, i.e. exactly what the `freq` output was
+just before this note, including that note's own arp or vibrato.
+
+## Grooves
+
+```json
+"groove": {"grid": 0.5, "weights": [7, 5]}
+```
+
+A groove is a per-track time warp, like an M8 groove. `grid` is 0.001–64
+beats; `weights` has 1–16 numbers, each 0.01–100. Each cycle of
+`len(weights) × grid` beats is split into slots; slot `i` lasts
+`weights[i] / mean(weights) × grid` beats. Every step start/end beat (and
+every delay, cut and retrigger boundary) is mapped through this piecewise-linear
+warp before conversion to samples. Cycle boundaries map to themselves, so a
+grooved track stays aligned with straight tracks at every cycle. The groove
+applies to the whole track, measured from beat 0. The song's musical end
+is compared with the warped onset: a step written at or after `beats` still
+plays (clipped at the end) when the groove pulls its onset before the end. `[7, 5]` on an eighth-note
+grid is a gentle swing; `[2, 1]` is a triplet shuffle. Beat positions in the
+score view stay straight; only the sample timing moves.
 
 ## Scheduling and sequence outputs
 
@@ -189,19 +295,21 @@ end   = round((startBeat + stepBeats * gate) * 60 / bpm * sampleRate)
 
 The implementation precomputes samples per beat. Ends are capped at the next
 step boundary and the rounded document musical end. This avoids accumulating
-per-step sample-rounding drift. The result is an ordered `[]Event`, each with
-`Start`, exclusive `End`, `Frequency`, and `Velocity`. Rests do not create events;
+per-step sample-rounding drift. With a groove, `startBeat` and the gate-end beat are warped first. The result is
+an ordered `[]Event`, each with `Start`, exclusive `End`, `Frequency`,
+`Velocity` and an optional `FX` (`*PitchFX`, nil when the pitch is constant). Rests do not create events;
 notes that round to zero samples are omitted. No event begins or extends into
 the effect tail. A short order is not repeated to fill the document; an overlong
 order is clipped. Adjacent gate-1 notes may touch but cannot overlap.
 
-**Emitted note onsets in each track must be at least two samples apart.** A
+**Emitted note onsets in each track must be at least two samples apart**,
+including retrigger hits and delayed notes. A
 one-sample note immediately followed by another note is rejected; a one-sample
 note followed by a one-sample rest and another note is valid. The trigger output
 needs a low sample between its one-sample pulses so rising-edge ADSR and reset
 inputs can distinguish them. `CompileTrack` checks this after quantization and
 clipping and returns an actionable error: lengthen steps, add a rest, or increase
-the sample rate. This temporal check is performed during track/engine compilation,
+the sample rate (or reduce retrigger/delay). This temporal check is performed during track/engine compilation,
 not structural `Validate`. Omitted zero-length/gate-zero events and rests do not
 create triggers and are excluded; emitted zero-velocity notes still count.
 
@@ -214,16 +322,31 @@ initial velocity is zero.** This
 allows a velocity-controlled VCA to preserve an ADSR release instead of cutting
 it off at note-off.
 
+With pitch effects, `freq` is `PitchAt(sample)` of the sounding event while the
+gate is high, and keeps following the last started event's `PitchAt` through
+gate-off, release and rests until the next onset (so a vibrato or arp carries
+on into the release). Notes without pitch effects hold their frequency exactly
+as before. Live keyboard input overrides `freq` as before; after a live note,
+the score's animated pitch does not take `freq` back until the next score note.
+Because `PitchAt` is a pure function of the sample and events are immutable,
+offline render, live playback and seek from a checkpoint stay sample-identical.
+
 ## Graph validation boundary
 
 A node has `id`, `type`, optional numeric `params`, and an optional `track`.
 Only `sequence` nodes may specify `track`; they require an existing track and
 accept no static parameters. Other node types and their parameter names/ranges
 are validated by the DSP factory. Score validation bounds every static parameter
-to a finite number in −1e9–1e9 and checks names.
+to a finite number in −1e9–1e9 and checks names. Only `table` nodes may specify
+`rows` (1–16 rows of `{"transpose": −48..48, "level": 0..1}`, both optional);
+see [the table module](modules.md#table).
 
 Connections specify `from` and `to` as `node.port`. Score validation checks
-reference syntax, node existence, and one source per destination input. Both
+reference syntax, node existence, and one source per destination input.
+Optional `scale` (default 1) and `offset` (default 0) trim a cable, like a CV
+trim knob: the input receives `source × scale + offset`. Both must be finite
+and in −1e6–1e6; the workbench omits them when they are the defaults, e.g.
+`{"from": "lfo.out", "to": "osc.freq", "scale": 100, "offset": 440}`. Both
 output references must exist at node level; left and right may use the same
 source. The graph compiler additionally checks port existence, input/output
 direction, supported module types and parameters, and acyclicity. Passing score
@@ -248,7 +371,7 @@ The following limits apply **across the entire document**, not per track:
 | Stored steps | 65,536 |
 | Order entries | 16,384 |
 | Expanded steps after order repetition | 262,144 |
-| Potential note events after order repetition | 131,072 |
+| Potential note events after order repetition (retrigger hits count) | 131,072 |
 | Parameters per node | 32 |
 | Expanded JSON-tree paths | 4096 |
 | Bytes per JSON-tree path | 1024 |
@@ -256,6 +379,7 @@ The following limits apply **across the entire document**, not per track:
 Unused patterns are validated and count toward stored limits. Every order entry
 counts toward expanded limits, including repetitions and entries after the
 musical end. Every non-rest ordered step counts as a potential event even when
-its velocity/gate is zero or its event will be clipped away. These conservative
+its velocity/gate is zero, its event will be clipped away, or chance/every will
+skip it; a step with `retrigger: n` counts as `n` events. These conservative
 limits prevent short JSON orders from expanding into unbounded scheduler work.
 `CompileTrack` revalidates programmatically modified scores before allocation.

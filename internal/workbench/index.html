@@ -6,9 +6,11 @@
   <title>Pipe / Go / Doep — modular workbench</title>
   <link rel="stylesheet" href="/static/workbench.css">
   <link rel="stylesheet" href="/static/score-view.css">
+  <link rel="stylesheet" href="/static/score-editor.css">
   <link rel="stylesheet" href="/static/rack-view.css">
   <link rel="stylesheet" href="/static/scope-view.css">
   <link rel="stylesheet" href="/static/pane-windows.css">
+  <link rel="stylesheet" href="/static/clip-launcher.css">
 </head>
 <body>
   <header class="masthead">
@@ -25,10 +27,22 @@
     <button id="import">Open JSON</button>
     <input id="file" type="file" accept=".json,application/json" hidden>
     <button id="save">Save JSON</button>
+    <button id="undo" type="button" disabled title="Undo (Ctrl/⌘+Z)">↶ Undo</button>
+    <button id="redo" type="button" disabled title="Redo (Ctrl/⌘+Shift+Z or Ctrl+Y)">↷ Redo</button>
     <span class="spacer"></span>
     <button id="restore-windows" type="button" hidden title="Reopen the pop-out windows saved with this project">Restore windows</button>
     <button id="validate">Check project</button>
     <button id="render" class="primary">Render audio ↗</button>
+    <details id="render-options" class="render-options">
+      <summary title="Render a beat range, repeats, with the transport's track mutes, or one WAV per track">Render options</summary>
+      <div class="render-options-panel">
+        <label><input id="render-range" type="checkbox" autocomplete="off"> Loop range only <output id="render-range-beats"></output></label>
+        <label>Repeats <input id="render-repeats" type="number" min="1" max="256" step="1" value="1" autocomplete="off"></label>
+        <label><input id="render-mutes" type="checkbox" checked autocomplete="off"> Apply track mutes <output id="render-mutes-list"></output></label>
+        <button id="render-stems" type="button" title="One WAV per unmuted track, every other track muted, in one ZIP">Render stems (.zip)</button>
+        <p class="muted">A range sounds as it does inside the whole song. Repeats loop it with echoes and envelopes carrying on; the tail follows once. A range or repeats render plays in the WAV player, not in time with the score.</p>
+      </div>
+    </details>
   </nav>
 
   <main class="workspace">
@@ -55,6 +69,7 @@
           <label>End beat <input id="transport-loop-end" type="number" min="0.25" value="4" step="0.25"></label>
           <span class="muted">Drag the position slider, waveform or score ruler. Rack changes are live; Render audio exports a WAV.</span>
         </div>
+        <div id="transport-tracks" class="transport-tracks" role="group" aria-label="Track mute and solo" hidden></div>
       </div>
       <section id="live-input" class="live-input" aria-label="Live keyboard input">
         <div class="live-input-row">
@@ -77,11 +92,13 @@
         </div>
         <p class="muted live-input-help">The keyboard plays the chosen track's voice and silences that track's score. With the transport stopped the patch keeps running, so you can play while turning knobs. Press Play to play along; a take recorded while the transport plays keeps its place in the score.</p>
       </section>
+      <section id="clip-launcher" aria-label="Live mode clip launcher"></section>
     </details>
 
     <details class="pane" id="score-pane" data-pane="score" open>
       <summary><span class="pane-number">02</span><h2>Score / tracker</h2><span class="pane-meta" id="score-count">Notes, patterns & arrangement</span></summary>
       <div id="score-view" class="visual-pane"></div>
+      <div id="score-editor" class="visual-pane"></div>
     </details>
 
     <details class="pane" id="rack-pane" data-pane="rack" open>
@@ -103,7 +120,7 @@
     </details>
   </main>
   <div class="status" id="status" role="status" aria-live="polite">Loading the workbench…</div>
-  <footer>Versioned projects · audio-rate patch cables · original chip music · documentation in <code>docs/</code></footer>
+  <footer>Versioned projects · audio-rate patch cables · original chip music · <a href="https://github.com/aquarat/pipe-go-doep" rel="noopener">source and docs on GitHub</a> · <a href="https://github.com/aquarat/pipe-go-doep/issues" rel="noopener">report a bug or ask for a feature</a></footer>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>

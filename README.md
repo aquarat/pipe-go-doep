@@ -84,7 +84,17 @@ go run ./cmd/pipe-go-doep render -o renders/lantern-duel.wav examples/lantern-du
 go run ./cmd/pipe-go-doep render -o renders/neon-dojo.wav examples/neon-dojo.json
 go run ./cmd/pipe-go-doep validate examples/lantern-duel.json
 go run ./cmd/pipe-go-doep graph examples/neon-dojo.json > renders/neon-dojo.dot
+
+# Beats 8–16 twice with the hat muted, plus one WAV per other track in stems/:
+go run ./cmd/pipe-go-doep render -o renders/part.wav -from 8 -to 16 -repeats 2 \
+  -mute hat -stems renders/stems examples/neon-dojo.json
 ```
+
+Render options: `-mute a,b` silences tracks' score notes; `-from`/`-to` render a
+beat range (`-to 0` is the score end) that sounds as it does inside the whole
+song; `-repeats N` loops it with module state (echoes, envelopes) carrying on,
+then the tail once; `-stems DIR` also writes `DIR/<track>.wav` for every unmuted
+track, each with all other tracks muted.
 
 WAV output is stereo PCM16. Play it with any WAV player, or use the workbench.
 Flags precede the score path. `graph` emits Graphviz DOT; Graphviz is optional.
@@ -109,7 +119,8 @@ Use mixers for scaling/offsets and combining voices.
 
 - **Sources:** sine, pulse, saw, triangle, 32-step quantized wavetable, LFSR noise.
 - **Control:** reusable monophonic tracker patterns, sample-accurate gate/trigger,
-  ADSR, constants, VCAs and mixers.
+  ADSR, one-shot AHD, tempo-syncable LFOs, M8-style transpose/level tables,
+  constants, VCAs and mixers.
 - **Colour/output:** low-pass filter, saturation, bitcrusher/sample hold,
   feedback delay, equal-power stereo pan and explicit stereo routing.
 

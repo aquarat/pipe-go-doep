@@ -61,12 +61,35 @@ func fixed(name string, value, lo, hi float64, integer bool) parameter {
 	return parameter{name: name, value: value, lo: lo, hi: hi, integer: integer}
 }
 
-// New constructs a module with validated defaults. Unknown, nonfinite, and
-// out-of-range parameters are errors. sampleRate must be 8000..96000 Hz. Only
-// noise currently consumes seed; all other modules begin at a fixed phase/state.
+// Options is the construction context shared by every module of a patch.
+// BPM (0 = no tempo) is needed only by tempo-synced params (table step_beats,
+// lfo sync_beats). Rows are a table's rows; nil means one identity row.
+type Options struct {
+	SampleRate int
+	Seed       uint64
+	BPM        float64
+	Rows       []Row
+}
+
+// New constructs a module with validated defaults and no tempo or table rows.
+// Unknown, nonfinite, and out-of-range parameters are errors. sampleRate must
+// be 8000..96000 Hz. Only noise and lfo consume seed; all other modules begin
+// at a fixed phase/state.
 func New(kind string, params map[string]float64, sampleRate int, seed uint64) (Module, error) {
+	return NewWithOptions(kind, params, Options{SampleRate: sampleRate, Seed: seed})
+}
+
+// NewWithOptions is New with a tempo and table rows.
+func NewWithOptions(kind string, params map[string]float64, o Options) (Module, error) {
+	sampleRate, seed := o.SampleRate, o.Seed
 	if sampleRate < 8000 || sampleRate > 96000 {
 		return nil, fmt.Errorf("dsp: sample rate must be 8000..96000, got %d", sampleRate)
+	}
+	if o.BPM < 0 || math.IsNaN(o.BPM) || math.IsInf(o.BPM, 0) {
+		return nil, fmt.Errorf("dsp: bpm must be finite and nonnegative, got %g", o.BPM)
+	}
+	if o.Rows != nil && kind != "table" {
+		return nil, fmt.Errorf("dsp %s: only table accepts rows", kind)
 	}
 	sr := float64(sampleRate)
 	var spec []parameter
@@ -104,6 +127,13 @@ func New(kind string, params map[string]float64, sampleRate int, seed uint64) (M
 		spec = []parameter{input("in", 0, -maxSignal, maxSignal), input("amount", 2, 0, 100)}
 	case "bitcrush":
 		spec = []parameter{input("in", 0, -maxSignal, maxSignal), input("bits", 8, 1, 16), input("rate", math.Min(8000, sr), 0, sr)}
+	case "table":
+		spec = []parameter{input("freq", 440, 0, maxSignal), input("trigger", 0, 0, 1), fixed("step", .05, .001, 10, false), fixed("step_beats", 0, 0, 64, false), fixed("loop", 0, -1, MaxRows-1, true), fixed("length", 0, 0, MaxRows, true)}
+		outputs = []string{"freq", "ratio", "level"}
+	case "lfo":
+		spec = []parameter{input("rate", 1, 0, 1000), input("trigger", 0, 0, 1), input("depth", 1, -maxSignal, maxSignal), input("offset", 0, -maxSignal, maxSignal), fixed("shape", 0, 0, 6, true), fixed("sync_beats", 0, 0, 1024, false), fixed("mode", 0, 0, 2, true)}
+	case "ahd":
+		spec = []parameter{input("trigger", 0, 0, 1), fixed("attack", .005, 0, 60, false), fixed("hold", 0, 0, 60, false), fixed("decay", .2, 0, 60, false), fixed("curve", 0, 0, 1, true)}
 	default:
 		return nil, fmt.Errorf("dsp: unknown module %q", kind)
 	}
@@ -166,6 +196,12 @@ func New(kind string, params map[string]float64, sampleRate int, seed uint64) (M
 			initial = 1
 		}
 		return &noise{ports: p, sampleRate: sr, initial: initial, register: initial, width: width}, nil
+	case "table":
+		return newTable(p, values, o.Rows, sr, o.BPM)
+	case "lfo":
+		return newLFO(p, values, sr, o.BPM, seed)
+	case "ahd":
+		return &ahd{ports: p, attack: max(1, frames(values["attack"], sr)), hold: frames(values["hold"], sr), decay: frames(values["decay"], sr), exponential: values["curve"] == 1}, nil
 	case "adsr":
 		return &envelope{ports: p, attack: frames(values["attack"], sr), decay: frames(values["decay"], sr), release: frames(values["release"], sr), sustain: values["sustain"]}, nil
 	case "lowpass":

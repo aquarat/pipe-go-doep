@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
 	"unsafe"
 
 	"github.com/aquarat/pipe-go-doep/internal/dsp"
@@ -53,6 +54,7 @@ type Stream struct {
 	probeFrames      int
 	voices           map[string]Voice
 	voicesPending    bool
+	performing       bool // live cue mode, see perform.go
 }
 
 func snapshotDocument(d *score.Document) (*score.Document, error) {
@@ -97,7 +99,13 @@ func (p *Patch) clone() *Patch {
 		c.units[i].inputs = append([]float64(nil), u.inputs...)
 		c.units[i].outputs = append([]float64(nil), u.outputs...)
 		if seq, ok := u.module.(*sequence); ok {
+			// A value copy is exact: cursors and held pitch are plain fields,
+			// and events (with their pitch effects) are never mutated.
 			copy := *seq
+			if seq.perf != nil {
+				perf := *seq.perf
+				copy.perf = &perf
+			}
 			c.units[i].module = &copy
 		} else {
 			c.units[i].module = dsp.Clone(u.module)
@@ -112,6 +120,13 @@ func (p *Patch) stateBytes() int64 {
 		n += int64(unsafe.Sizeof(u)) + int64(len(u.id)) + int64(len(u.inputs)+len(u.outputs))*8 + int64(len(u.cables))*int64(unsafe.Sizeof(cable{})) + 256
 		if seq, ok := u.module.(*sequence); ok {
 			n += int64(unsafe.Sizeof(*seq)) + int64(len(seq.events))*int64(unsafe.Sizeof(score.Event{})) + 64
+			// Compiled pitch effects are immutable and shared by clones; count
+			// them anyway so the budget reflects what a checkpoint keeps alive.
+			for i := range seq.events {
+				if fx := seq.events[i].FX; fx != nil && (i == 0 || seq.events[i-1].FX != fx) {
+					n += int64(unsafe.Sizeof(*fx)) + int64(len(fx.Arp))*8
+				}
+			}
 		} else {
 			n += dsp.StateBytes(u.module)
 		}
@@ -185,8 +200,9 @@ func (s *Stream) Read(ctx context.Context, frames int) ([]float32, error) {
 	}
 	s.probeFrames = 0
 	s.applyVoices(false)
-	if remaining := s.frames - s.position; int64(frames) > remaining {
-		frames = int(remaining)
+	// Live cue mode plays on past the song's end; the song stops there.
+	if remaining := s.frames - s.position; !s.performing && int64(frames) > remaining {
+		frames = int(max(remaining, 0)) // Past the end after leaving live mode.
 	}
 	out := make([]float32, frames*2)
 	for i := 0; i < frames; i++ {
@@ -218,6 +234,14 @@ func (s *Stream) Seek(ctx context.Context, frame int64) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.performing {
+		// Whatever the outcome (a cancelled seek stops part-way through its
+		// replay), every sequence ends up with clip state for live mode.
+		defer func() {
+			s.performing = false
+			s.SetPerformance(true)
+		}()
 	}
 	s.probeFrames = 0
 	var nearest *checkpoint
@@ -252,12 +276,33 @@ func (s *Stream) Seek(ctx context.Context, frame int64) error {
 			return err
 		}
 	}
+	// In live cue mode the deferred re-entry restarts every track on the
+	// song here.
 	return nil
 }
 
+// jumpTo moves a freshly compiled stream to frame without simulating: module
+// state starts fresh and the sequences' cursors jump. Used by structural
+// updates in live cue mode, whose position may lie past the song.
+func (s *Stream) jumpTo(frame int64) {
+	s.position = frame
+	for _, seq := range s.sequences() {
+		seq.sample = frame
+		seq.index = sort.Search(len(seq.song), func(i int) bool { return seq.song[i].End > frame })
+		seq.started = sort.Search(len(seq.song), func(i int) bool { return seq.song[i].Start > frame })
+	}
+	s.canonical = false
+}
+
 func sameStructure(a, b *score.Document) bool {
-	if a.Version != b.Version || a.SampleRate != b.SampleRate || a.BPM != b.BPM || a.Beats != b.Beats || a.TailSeconds != b.TailSeconds || a.Seed != b.Seed || a.Output.Left != b.Output.Left || a.Output.Right != b.Output.Right || len(a.Nodes) != len(b.Nodes) || !reflect.DeepEqual(a.Connections, b.Connections) || !reflect.DeepEqual(a.Tracks, b.Tracks) {
+	if a.Version != b.Version || a.SampleRate != b.SampleRate || a.BPM != b.BPM || a.Beats != b.Beats || a.TailSeconds != b.TailSeconds || a.Seed != b.Seed || a.Output.Left != b.Output.Left || a.Output.Right != b.Output.Right || len(a.Nodes) != len(b.Nodes) || len(a.Connections) != len(b.Connections) || !reflect.DeepEqual(a.Tracks, b.Tracks) {
 		return false
+	}
+	// Cable trims (scale/offset) are parameters, not structure.
+	for i, c := range a.Connections {
+		if c.From != b.Connections[i].From || c.To != b.Connections[i].To {
+			return false
+		}
 	}
 	for i, n := range a.Nodes {
 		other := b.Nodes[i]
@@ -281,11 +326,19 @@ func (s *Stream) Update(ctx context.Context, d *score.Document) error {
 	}
 	if !sameStructure(s.document, replacement.document) {
 		frame := int64(math.Round(float64(s.position) * float64(replacement.SampleRate()) / float64(s.SampleRate())))
-		if frame > replacement.frames {
-			frame = replacement.frames
-		}
-		if err := replacement.Seek(ctx, frame); err != nil {
-			return err
+		if s.performing {
+			// Keep performing: tracks keep their clips (and loop phase) on the
+			// edited score; module state restarts at the edit point.
+			replacement.jumpTo(frame)
+			replacement.SetPerformance(true)
+			replacement.restoreClips(s.saveClips())
+		} else {
+			if frame > replacement.frames {
+				frame = replacement.frames
+			}
+			if err := replacement.Seek(ctx, frame); err != nil {
+				return err
+			}
 		}
 		replacement.probes, replacement.probeBuffer = s.probes, s.probeBuffer
 		replacement.resolved = make([]resolvedProbe, len(s.probes))
@@ -298,8 +351,10 @@ func (s *Stream) Update(ctx context.Context, d *score.Document) error {
 	for i, u := range s.patch.units {
 		target := replacement.patch.units[i]
 		ramp := unitRamp{from: append([]float64(nil), u.inputs...), to: append([]float64(nil), target.inputs...), fixedFrom: dsp.CaptureParameters(u.module), fixedTo: dsp.CaptureParameters(target.module), connected: make([]bool, len(u.inputs))}
-		for _, c := range u.cables {
+		for j, c := range u.cables {
 			ramp.connected[c.input] = true
+			// Same connections in the same order: adopt the new trims at once.
+			s.patch.units[i].cables[j].scale, s.patch.units[i].cables[j].offset = target.cables[j].scale, target.cables[j].offset
 		}
 		r.units[i] = ramp
 	}

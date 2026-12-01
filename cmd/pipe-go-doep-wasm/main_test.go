@@ -288,3 +288,125 @@ func TestStreamBridgeLiveVoicesAndFreeReads(t *testing.T) {
 		t.Fatal("empty voices did not clear")
 	}
 }
+
+const cueScore = `{"version":1,"title":"cues","sample_rate":8000,"bpm":120,"beats":2,"seed":1,"tracks":[{"id":"lead","patterns":{"a":[{"note":"A4","beats":1}],"b":[{"note":"C5","beats":0.5},{"note":".","beats":0.5}]},"order":["a","a"]}],"nodes":[{"id":"seq","type":"sequence","track":"lead"},{"id":"osc","type":"sine"},{"id":"amp","type":"vca"}],"connections":[{"from":"seq.freq","to":"osc.freq"},{"from":"osc.out","to":"amp.in"},{"from":"seq.gate","to":"amp.gain"}],"output":{"left":"amp.out","right":"amp.out","gain":0.5}}`
+
+func clipOf(t *testing.T, result map[string]any) map[string]any {
+	t.Helper()
+	clips, ok := result["clips"].([]any)
+	if !ok || len(clips) != 1 {
+		t.Fatalf("clips: %+v", result["clips"])
+	}
+	return clips[0].(map[string]any)
+}
+
+func TestStreamBridgeLiveCueMode(t *testing.T) {
+	live = nil
+	defer func() { live = nil }()
+	callStream(t, "open", cueScore, 200)
+	if result := callStream(t, "read", `{"frames":1000}`, 200); result["performing"] != false || result["clips"] != nil {
+		t.Fatalf("song read: %+v", result)
+	}
+	// Cues need live mode; rejected reads change nothing.
+	callStream(t, "read", `{"frames":10,"cues":[{"track":"lead","pattern":"b"}]}`, 409)
+	for _, bad := range []string{
+		`{"frames":10,"perform":true,"cues":[{"track":"lead","pattern":"z"}]}`,
+		`{"frames":10,"perform":true,"cues":[{"track":"lead","pattern":"b","quantize":"3"}]}`,
+		`{"frames":10,"perform":true,"cues":[{"track":"lead","pattern":"b","typo":1}]}`,
+		`{"frames":10,"perform":true,"cues":{}}`,
+		`{"frames":10,"perform":"yes"}`,
+		`{"frames":10,"perform":true,"voices":{"lead":{"note":500}}}`,
+	} {
+		callStream(t, "read", bad, 400)
+	}
+	if live.Performing() || live.Position() != 1000 {
+		t.Fatal("rejected read changed the stream")
+	}
+	result := callStream(t, "read", `{"frames":1000,"perform":true,"cues":[{"track":"lead","pattern":"b"}]}`, 200)
+	clip := clipOf(t, result)
+	pending := clip["pending"].(map[string]any)
+	if result["performing"] != true || clip["mode"] != "order" || clip["pattern"] != "a" || clip["end"] != int64(4000) || pending["frame"] != int64(4000) || pending["pattern"] != "b" || pending["quantize"] != "pattern" {
+		t.Fatalf("queued: %+v %+v", clip, pending)
+	}
+	// The state flips at the pattern boundary: frames 2000..3999, then 4000.
+	if clip := clipOf(t, callStream(t, "read", `{"frames":2000}`, 200)); clip["pending"] == nil {
+		t.Fatal("cue fired early")
+	}
+	clip = clipOf(t, callStream(t, "read", `{"frames":1}`, 200))
+	if clip["mode"] != "pattern" || clip["pattern"] != "b" || clip["start"] != int64(4000) || clip["end"] != int64(8000) || clip["pending"] != nil {
+		t.Fatalf("after boundary: %+v", clip)
+	}
+	// Live mode plays past the song (16000 frames) and never reports done.
+	for i := 0; i < 3; i++ {
+		if result := callStream(t, "read", `{"frames":8192}`, 200); result["done"] != false || result["frames"] != 8192 {
+			t.Fatalf("live read past the end: %+v", result)
+		}
+	}
+	callStream(t, "read", `{"frames":1,"cues":[{"track":"lead","stop":true,"quantize":"now"}]}`, 200)
+	if clipOf(t, callStream(t, "read", `{"frames":1}`, 200))["mode"] != "stopped" {
+		t.Fatal("stop now")
+	}
+	// Leaving live mode past the song's end finishes it.
+	if result := callStream(t, "read", `{"frames":10,"perform":false}`, 200); result["done"] != true || result["frames"] != 0 || result["clips"] != nil {
+		t.Fatalf("leaving: %+v", result)
+	}
+}
+
+const twoTrackBridgeScore = `{"version":1,"sample_rate":8000,"bpm":120,"beats":4,"tail_seconds":0.25,
+"tracks":[{"id":"lead","patterns":{"p":[{"note":"C4","beats":0.5},{"note":".","beats":0.5}]},"order":["p","p","p","p"]},
+{"id":"bass","patterns":{"p":[{"note":".","beats":1},{"note":"C2","beats":1}]},"order":["p","p"]}],
+"nodes":[{"id":"sl","type":"sequence","track":"lead"},{"id":"sb","type":"sequence","track":"bass"},
+{"id":"mix","type":"mixer","params":{"gain_a":0.3,"gain_b":0.2}}],
+"connections":[{"from":"sl.gate","to":"mix.a"},{"from":"sb.gate","to":"mix.b"}],
+"output":{"left":"mix.out","right":"mix.out","gain":1}}`
+
+func renderBridge(t *testing.T, args ...string) map[string]any {
+	t.Helper()
+	values := make([]js.Value, len(args))
+	for i, arg := range args {
+		values[i] = js.ValueOf(arg)
+	}
+	return request(js.Undefined(), values).(map[string]any)
+}
+
+func wavBytes(t *testing.T, result map[string]any) []byte {
+	t.Helper()
+	if result["status"] != 200 {
+		t.Fatalf("render failed: %+v", result)
+	}
+	body := result["body"].(js.Value)
+	out := make([]byte, body.Length())
+	js.CopyBytesToGo(out, body)
+	return out
+}
+
+func TestRenderBridgeOptions(t *testing.T) {
+	plain := wavBytes(t, renderBridge(t, "render", twoTrackBridgeScore))
+	if !bytes.Equal(plain, wavBytes(t, renderBridge(t, "render", twoTrackBridgeScore, `{}`))) {
+		t.Fatal("empty options changed the render")
+	}
+	ranged := wavBytes(t, renderBridge(t, "render", twoTrackBridgeScore, `{"start_beat":1,"end_beat":3,"repeats":2,"mute":["bass"]}`))
+	if len(ranged) != 44+(2*8000+2000)*4 {
+		t.Fatalf("ranged length %d", len(ranged))
+	}
+	again := wavBytes(t, renderBridge(t, "render", twoTrackBridgeScore, `{"start_beat":1,"end_beat":3,"repeats":2,"mute":["bass"]}`))
+	if !bytes.Equal(ranged, again) {
+		t.Fatal("render options are not deterministic")
+	}
+	for _, c := range []struct{ options, want string }{
+		{`{"mute":["nobody"]}`, "unknown track"},
+		{`{"start_beat":3,"end_beat":2}`, "render range"},
+		{`{"repeats":-2}`, "repeats"},
+		{`{"repeats":200}`, "seconds of rendered audio"},
+		{`{"loop":true}`, "render options"},
+		{`[]`, "render options"},
+	} {
+		result := renderBridge(t, "render", twoTrackBridgeScore, c.options)
+		if result["status"] != 400 || !strings.Contains(result["error"].(string), c.want) {
+			t.Fatalf("%s: %+v", c.options, result)
+		}
+	}
+	if result := request(js.Undefined(), []js.Value{js.ValueOf("render"), js.ValueOf(twoTrackBridgeScore), js.ValueOf(1)}).(map[string]any); result["status"] != 400 {
+		t.Fatalf("non-string options accepted: %+v", result)
+	}
+}

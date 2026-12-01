@@ -14,6 +14,7 @@
 - [Incremental engine and state checkpoints](live-engine.md)
 - [Streaming AudioWorklet transport](live-transport.md)
 - [Live keyboard input and recording](live-input.md)
+- [Live mode: clip launching and cues](live-mode.md)
 - [Cloudflare and Forgejo deployment](deployment.md)
 - [Score format and sequencing](score-format.md)
 - [DSP module reference](modules.md)

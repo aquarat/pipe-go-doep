@@ -22,6 +22,10 @@ import (
 
 const maxJSONBytes = 2 << 20
 
+// maxRenderSeconds bounds a workbench render with options (repeats can make it
+// longer than the 90-second score limit); about 55 MB of WAV at 48 kHz.
+const maxRenderSeconds = 300
+
 var live *engine.Stream
 
 // probes is the worker's last accepted probe list. It outlives individual
@@ -52,8 +56,8 @@ func request(_ js.Value, args []js.Value) (result any) {
 			result = failure(500, fmt.Sprintf("browser renderer: %v", err))
 		}
 	}()
-	if len(args) != 2 || args[0].Type() != js.TypeString || args[1].Type() != js.TypeString {
-		return failure(400, "expected action and JSON score strings")
+	if len(args) < 2 || len(args) > 3 || args[0].Type() != js.TypeString || args[1].Type() != js.TypeString || (len(args) == 3 && args[2].Type() != js.TypeString) {
+		return failure(400, "expected action and JSON score strings, and optional render options JSON")
 	}
 	action, source := args[0].String(), args[1].String()
 	if action != "validate" && action != "render" {
@@ -62,6 +66,22 @@ func request(_ js.Value, args []js.Value) (result any) {
 	d, err := interactiveDocument(source)
 	if err != nil {
 		return failure(400, err.Error())
+	}
+	var options engine.RenderOptions
+	if len(args) == 3 && action == "render" {
+		if len(args[2].String()) > maxJSONBytes {
+			return failure(400, "workbench limit: 2097152 JSON bytes")
+		}
+		if err := decodeControl(args[2].String(), &options); err != nil {
+			return failure(400, "render options: "+err.Error())
+		}
+		frames, err := options.Frames(d)
+		if err != nil {
+			return failure(400, err.Error())
+		}
+		if frames > maxRenderSeconds*int64(d.SampleRate) {
+			return failure(400, fmt.Sprintf("workbench limit: %d seconds of rendered audio; use fewer repeats or the CLI", maxRenderSeconds))
+		}
 	}
 	if action == "validate" {
 		if _, err := engine.Compile(d); err != nil {
@@ -72,7 +92,7 @@ func request(_ js.Value, args []js.Value) (result any) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	var wav bytes.Buffer
-	stats, err := engine.Render(ctx, d, &wav)
+	stats, err := engine.RenderWithOptions(ctx, d, &wav, options)
 	if err != nil {
 		return failure(400, err.Error())
 	}
@@ -213,6 +233,9 @@ func stream(_ js.Value, args []js.Value) (result any) {
 			Frames *int                     `json:"frames"`
 			Free   bool                     `json:"free"`
 			Voices *map[string]engine.Voice `json:"voices"`
+			// Live cue mode: perform enters/leaves it; cues queue clips.
+			Perform *bool         `json:"perform"`
+			Cues    *[]engine.Cue `json:"cues"`
 		}
 		if err := decodeControl(source, &payload); err != nil {
 			return failure(400, err.Error())
@@ -223,9 +246,36 @@ func stream(_ js.Value, args []js.Value) (result any) {
 		if *payload.Frames < 1 || *payload.Frames > engine.MaxBlockFrames {
 			return failure(400, fmt.Sprintf("frames must be in 1..%d", engine.MaxBlockFrames))
 		}
-		// Live keyboard state applies from the first frame of this read.
+		// Everything is validated before anything applies, so a rejected
+		// read changes nothing.
+		if payload.Voices != nil {
+			if err := engine.ValidateVoices(*payload.Voices); err != nil {
+				return failure(400, err.Error())
+			}
+		}
+		if payload.Cues != nil {
+			performing := live.Performing()
+			if payload.Perform != nil {
+				performing = *payload.Perform
+			}
+			if !performing {
+				return failure(409, "cues need live mode")
+			}
+			if err := live.ValidateCues(*payload.Cues); err != nil {
+				return failure(400, err.Error())
+			}
+		}
+		// Live keyboard state and cues apply from the first frame of this read.
 		if payload.Voices != nil {
 			if err := live.SetVoices(*payload.Voices); err != nil {
+				return failure(400, err.Error())
+			}
+		}
+		if payload.Perform != nil {
+			live.SetPerformance(*payload.Perform)
+		}
+		if payload.Cues != nil {
+			if err := live.Cue(*payload.Cues); err != nil {
 				return failure(400, err.Error())
 			}
 		}
@@ -240,7 +290,10 @@ func stream(_ js.Value, args []js.Value) (result any) {
 		if err != nil {
 			return failure(400, err.Error())
 		}
-		result := map[string]any{"status": 200, "sampleRate": live.SampleRate(), "position": position, "frames": len(pcm) / 2, "done": !payload.Free && live.Position() == live.Frames(), "body": float32Array(pcm)}
+		result := map[string]any{"status": 200, "sampleRate": live.SampleRate(), "position": position, "frames": len(pcm) / 2, "done": !payload.Free && !live.Performing() && live.Position() >= live.Frames(), "body": float32Array(pcm), "performing": live.Performing()}
+		if live.Performing() {
+			result["clips"] = clipStates(live.Clips())
+		}
 		if len(probes) != 0 {
 			result["channels"] = probeChannels()
 			result["probe"] = float32Array(live.ProbeData())
@@ -267,6 +320,19 @@ func stream(_ js.Value, args []js.Value) (result any) {
 	default:
 		return failure(400, "unknown stream action")
 	}
+}
+
+// clipStates converts live cue mode state to plain JS-convertible values.
+func clipStates(clips []engine.ClipState) []any {
+	out := make([]any, len(clips))
+	for i, c := range clips {
+		state := map[string]any{"track": c.Track, "mode": c.Mode, "pattern": c.Pattern, "transpose": c.Transpose, "entry": c.Entry, "loop": c.Loop, "start": c.Start, "end": c.End, "pending": nil}
+		if p := c.Pending; p != nil {
+			state["pending"] = map[string]any{"mode": p.Mode, "pattern": p.Pattern, "transpose": p.Transpose, "entry": p.Entry, "quantize": p.Quantize, "frame": p.Frame}
+		}
+		out[i] = state
+	}
+	return out
 }
 
 func main() {

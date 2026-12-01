@@ -1,4 +1,6 @@
 import { createScoreView } from './score-view.js';
+import { createScoreEditor } from './score-editor.js';
+import { createHistory } from './history.js';
 import { createRackView } from './rack-view.js';
 import { createJSONTree } from './json-tree.js';
 import { createPaneWindows } from './pane-windows.js';
@@ -7,14 +9,20 @@ import { normalizeLayout, setWindow, restoreQueue, pruneLayout } from './workspa
 import { MODULES } from './rack-model.js';
 import { synthRequest, runtime } from './render-client.js';
 import { createTransportUI } from './transport-ui.js';
+import { createRenderOptionsUI } from './render-options-ui.js';
+import { trackIDs, keepsTimeline, stemRenders, renderSuffix, mutedNote } from './track-mix.js';
+import { zipStored } from './zip-store.js';
 import { createLiveInputUI } from './live-input-ui.js';
 import { applyTake } from './live-input.js';
+import { createMidiMapper, learnMapping } from './midi-map.js';
+import { orderLabel } from './score-model.js';
 import { createScopeView } from './scope-view.js';
+import { createClipLauncher } from './clip-launcher.js';
 import { probeList, probeLabels, scopeState, setProbe, setScopeMode } from './scope-model.js';
 import { materializeDefaults, editParameter, reconnectProject } from './rack-model.js';
 import {
   prepareProject, atPointer, setPointer, soundSignature, readProjectState, storeProjectState,
-  listSavedProjects, LAST_PROJECT_KEY, LEGACY_DRAFT_KEY,
+  listSavedProjects, LAST_PROJECT_KEY, LEGACY_DRAFT_KEY, historySnapshot,
 } from './project-state.js';
 
 // Pane contents may move into another same-origin document. Keep stable element
@@ -28,7 +36,7 @@ let project = null, browserState = {}, sourceDirty = false, sourceDraft = '';
 let currentSignature = '';
 let wavURL = null, wavePeaks = null, rendered = null, busy = false, requestSerial = 0;
 let loadSerial = 0;
-let revision = 0, paneWindows = null, transport = null, liveInput = null;
+let revision = 0, paneWindows = null, transport = null, liveInput = null, clipLauncher = null;
 // Pop-out layout of the open project; pendingWindows are saved windows the
 // browser has not yet allowed us to reopen.
 let layout = normalizeLayout(), pendingWindows = [], layoutSuspended = false, layoutTimer;
@@ -102,7 +110,7 @@ const tree = createJSONTree($('json-tree'), {
   onEdit(path, value) {
     if (!allowVisualEdit()) { tree.setProject(project); return; }
     setPointer(project, path, value);
-    syncProject();
+    historyNote = { label: `${path} edit` }; syncProject();
     status('Project updated. Live playback follows edits; render to update the WAV.');
   },
   onError: message => status(message, 'error'),
@@ -115,10 +123,99 @@ function reveal(path) {
 }
 
 const scoreView = createScoreView($('score-view'), {
-  onStateChange: patch => persistView('score', patch), onReveal: reveal,
+  onStateChange: patch => {
+    persistView('score', patch);
+    // The pattern editor follows the occurrence/step picked in the view.
+    if ('occurrenceIndex' in patch || patch.selectedStep >= 0) {
+      const view = browserState.score || {};
+      scoreEditor.select({ track: view.trackIndex ?? 0, order: view.occurrenceIndex ?? 0, row: view.selectedStep >= 0 ? view.selectedStep : undefined });
+    }
+  },
+  onReveal: reveal,
   onSeek: seconds => transport?.seek(seconds),
   onScrub: (seconds, gesture) => transport?.scrub(seconds, gesture),
 });
+const scoreEditor = createScoreEditor($('score-editor'), {
+  onEdit: commitScoreEdit, onStateChange: patch => persistView('editor', patch),
+  onStatus: (message, kind) => status(message, kind),
+  onPreview: (track, note, velocity) => liveInput?.preview(track, note, velocity),
+});
+
+// Undo/redo: every change that reaches syncProject is recorded as a project
+// snapshot; opening a project starts a new history. historyNote names the
+// next change and may coalesce repeats (knob arrow presses) into one entry.
+const undoHistory = createHistory();
+let historyNote = null, restoringHistory = false;
+function recordHistory() {
+  const note = historyNote; historyNote = null;
+  if (!restoringHistory) undoHistory.record(historySnapshot(project), { label: note?.label || 'Edit', coalesce: note?.coalesce });
+  showHistory();
+}
+function showHistory() {
+  $('undo').disabled = !undoHistory.canUndo; $('redo').disabled = !undoHistory.canRedo;
+  $('undo').title = undoHistory.canUndo ? `Undo ${undoHistory.undoLabel} (Ctrl/⌘+Z)` : 'Nothing to undo';
+  $('redo').title = undoHistory.canRedo ? `Redo ${undoHistory.redoLabel} (Ctrl/⌘+Shift+Z or Ctrl+Y)` : 'Nothing to redo';
+}
+// Undo waits for score edits already typed (queued, being validated), so it
+// undoes the latest of them rather than having them re-applied on top of the
+// undone state, which would also discard redo.
+function travel(direction) {
+  scoreEdits = scoreEdits.then(() => travelNow(direction)).catch(e => status(e.message, 'error'));
+}
+function travelNow(direction) {
+  if (!project || !allowVisualEdit()) return;
+  const entry = direction < 0 ? undoHistory.undo() : undoHistory.redo();
+  if (!entry) { status(direction < 0 ? 'Nothing to undo.' : 'Nothing to redo.'); return; }
+  const next = JSON.parse(entry.snapshot);
+  next._ui = { ...next._ui, tree_expanded: project._ui.tree_expanded };
+  restoringHistory = true;
+  try { project = next; syncProject(); } finally { restoringHistory = false; }
+  status(`${direction < 0 ? 'Undid' : 'Redid'} ${entry.label}. Live playback follows; render to update the WAV.`, 'success');
+}
+$('undo').onclick = () => travel(-1); $('redo').onclick = () => travel(1);
+// Text fields keep their own native undo.
+const historyKeyWindows = new WeakSet();
+function bindHistoryKeys(win) {
+  if (!win || historyKeyWindows.has(win)) return;
+  historyKeyWindows.add(win);
+  win.addEventListener('keydown', event => {
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const key = event.key.toLowerCase(), redo = (key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey);
+    if (key !== 'z' && !redo) return;
+    const target = event.target;
+    if (target?.isContentEditable || target?.tagName === 'TEXTAREA' || (target?.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'range', 'color', 'file', 'submit', 'reset'].includes(target.type))) return;
+    event.preventDefault(); travel(redo ? 1 : -1);
+  });
+}
+bindHistoryKeys(window);
+
+// Score editor changes are functions of the project, applied one at a time
+// to the latest project, checked by the synth, then applied like any edit.
+let scoreEdits = Promise.resolve();
+function commitScoreEdit(change, note = {}) {
+  const apply = async () => {
+    if (!project || !allowVisualEdit()) return false;
+    const id = project.id;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const base = revision;
+      try {
+        const candidate = change(project);
+        const response = await synthRequest('validate', candidate);
+        if (!response.ok) throw Error((await response.text()).trim());
+        if (project?.id !== id || sourceDirty) return false;
+        if (base !== revision) continue; // Something else changed the project: redo on top of it.
+        candidate._ui = project._ui;
+        historyNote = note; project = candidate; syncProject();
+        status(`${note.label || 'Score edited'}. Live playback follows; render to update the WAV.`, 'success');
+        return true;
+      } catch (e) { if (project?.id === id) status(e.message, 'error'); return false; }
+    }
+    status('The project kept changing while checking the edit. Try again.', 'error');
+    return false;
+  };
+  return (scoreEdits = scoreEdits.then(apply, apply));
+}
+
 // The scope screen element is re-parented into the rack's scope faceplate on
 // every rack render, so its canvas and trace history survive rebuilds.
 const scopeScreen = document.createElement('div');
@@ -132,7 +229,7 @@ function editScope(change, message) {
   if (!project || !allowVisualEdit()) return false;
   try {
     // Scope patching is _ui metadata: the sound signature and live engine are unchanged.
-    project = change(project); syncProject();
+    project = change(project); historyNote = { label: 'oscilloscope change' }; syncProject();
     if (message) status(message, 'success');
     return true;
   } catch (e) { status(e.message, 'error'); return false; }
@@ -185,7 +282,10 @@ $('restore-windows').onclick = () => {
 
 const moduleWindows = createModuleWindows({
   opener: window,
-  onChange(id, open, geometry, reason) { windowChange('modules', id, open, geometry, reason); syncDetached(); },
+  onChange(id, open, geometry, reason) {
+    windowChange('modules', id, open, geometry, reason); syncDetached();
+    if (open) bindHistoryKeys(moduleWindows.host(id)?.ownerDocument.defaultView);
+  },
   onLayout: () => { rackView.refreshLayout(); scopeView.refresh(); },
   onError: message => status(message, 'error'),
 });
@@ -217,7 +317,7 @@ const rackView = createRackView($('rack-view'), {
     if (!project || !allowVisualEdit()) return false;
     try {
       project = editParameter(project, change);
-      syncProject();
+      historyNote = { label: `${change.name} change`, coalesce: `param:${change.nodeIndex}:${change.name}` }; syncProject();
       status(`${change.name} updated. Live playback follows the control.`, 'success');
       return true;
     } catch (e) { status(e.message, 'error'); return false; }
@@ -239,12 +339,58 @@ const rackView = createRackView($('rack-view'), {
       if (base !== revision || sourceDirty) { status('Project changed while checking the cable. Try the reconnection again.', 'error'); return false; }
       // Tree navigation is allowed while validation is in flight; retain it.
       candidate._ui = project._ui;
-      project = candidate; syncProject();
+      historyNote = { label: 'cable change' }; project = candidate; syncProject();
       status('Cable reconnected. Live playback is updating the patch.', 'success');
       return true;
     } catch (e) { if (project?.id === id) status(e.message, 'error'); return false; }
   },
+  // Rack patching aids (add/remove modules and cables, trims, macros, MIDI map edits).
+  async onEditProject({ project: candidate, message }) {
+    if (!project || !allowVisualEdit()) return false;
+    const id = project.id, base = revision;
+    try {
+      const response = await synthRequest('validate', candidate);
+      if (!response.ok) throw Error((await response.text()).trim());
+      if (project?.id !== id) return false;
+      if (base !== revision || sourceDirty) { status('Project changed while checking the edit. Try it again.', 'error'); return false; }
+      // Tree navigation is allowed while validation is in flight; retain it.
+      candidate._ui = { ...candidate._ui, tree_expanded: project._ui.tree_expanded };
+      historyNote = { label: 'patch edit' }; project = candidate; syncProject();
+      status(message || 'Patch updated.', 'success');
+      return true;
+    } catch (e) { if (project?.id === id) status(e.message, 'error'); return false; }
+  },
+  onLearnParameter(target) {
+    midiMapper.arm(target); rackView.setMidiLearn(midiMapper.armed);
+    if (midiMapper.armed) status(`MIDI learn: move a control on your MIDI controller to map ${target.node}.${target.name}.`);
+  },
   onError: message => status(message, 'error'),
+});
+
+// MIDI CC mapping: learn, and CCs moving rack controls through the dial-drag
+// preview path, committed once the controller has been idle briefly.
+const midiMapper = createMidiMapper({
+  getProject: () => project && !sourceDirty ? project : null,
+  onLearn(mapping) {
+    rackView.setMidiLearn(null);
+    try {
+      project = learnMapping(project, mapping); historyNote = { label: 'MIDI learn' }; syncProject();
+      status(`CC ${mapping.cc} now controls ${mapping.node}.${mapping.param} (${mapping.min} to ${mapping.max}). Edit the range in the rack's MIDI map.`, 'success');
+    } catch (e) { status(e.message, 'error'); }
+  },
+  onPreview(changes) {
+    rackView.showParameters(changes);
+    try { transport?.previewProject(changes.reduce(editParameter, project)); }
+    catch { /* Commit performs the canonical edit/error handling. */ }
+  },
+  onCommit(changes) {
+    try {
+      // A controller burst commits when idle; bursts close together are one undo step.
+      project = changes.reduce(editParameter, project);
+      historyNote = { label: 'MIDI control', coalesce: `midi:${changes.map(c => `${c.nodeIndex}.${c.name}`).sort().join(',')}` }; syncProject();
+      status(`MIDI set ${changes.map(c => `${project.nodes[c.nodeIndex]?.id}.${c.name} ${c.value}`).join(', ')}.`, 'success');
+    } catch (e) { transport?.restorePreview(); status(e.message, 'error'); }
+  },
 });
 
 paneWindows = createPaneWindows({
@@ -264,13 +410,24 @@ transport = createTransportUI($('transport'), {
   onStateChange: patch => persistView('transport', patch),
   canPlay: () => !!project && allowVisualEdit(),
   renderedMatches: () => rendered?.id === project?.id && rendered.signature === currentSignature,
+  renderedNote: () => rendered?.muted || '',
   onProbe: block => scopeView.push(block), onProbeReset: () => scopeView.reset(),
   onPlayState: playing => liveInput?.transportPlaying(playing),
+  onClips: state => clipLauncher?.setClips(state),
 });
+
+// Live cue mode: the clip launcher sends cues through the live transport.
+clipLauncher = createClipLauncher($('clip-launcher'), {
+  onPerform: on => transport.setPerformance(on),
+  onCue: cues => transport.cue(cues),
+});
+
+const renderControls = createRenderOptionsUI(document, { transport, onStems: () => renderStems() });
 
 liveInput = createLiveInputUI($('live-input'), {
   transport, available: window.isSecureContext && typeof AudioWorkletNode !== 'undefined',
   onError: message => status(message, 'error'), onStatus: message => status(message, 'success'),
+  onControlChange: event => midiMapper.handle(event),
   onDownload: bytes => downloadBlob(new Blob([bytes], { type: 'audio/midi' }), slug(project?.title) + '-take.mid'),
   async onWriteTake(take) {
     if (!project || !allowVisualEdit()) return;
@@ -282,8 +439,8 @@ liveInput = createLiveInputUI($('live-input'), {
       if (project?.id !== id) return;
       if (base !== revision || sourceDirty) { status('The project changed while checking the take. Write it again.', 'error'); return; }
       candidate._ui = project._ui;
-      project = candidate; syncProject(); liveInput.takeWritten();
-      status(`Take written to ${take.track} as pattern ${pattern}, which is now its whole order. The earlier order was ${previousOrder.join(', ')}; those patterns are still in the track.`, 'success');
+      historyNote = { label: 'take write' }; project = candidate; syncProject(); liveInput.takeWritten();
+      status(`Take written to ${take.track} as pattern ${pattern}, which is now its whole order. The earlier order was ${previousOrder.map(orderLabel).join(', ')}; those patterns are still in the track.`, 'success');
     } catch (e) { if (project?.id === id) status(e.message, 'error'); }
   },
 });
@@ -293,6 +450,7 @@ function refreshPane(name) {
   if (name === 'score') {
     scoreView.refreshLayout();
   }
+  bindHistoryKeys($(`${name}-pane`)?.ownerDocument.defaultView);
   if (name === 'monitor') { drawWave(); transport?.refresh(); liveInput?.refresh(); }
 }
 function setPane(name, open) {
@@ -325,7 +483,10 @@ for (const pane of paneElements) {
 function markRenderState() {
   if (!rendered) { $('render-state').textContent = 'Awaiting render'; return; }
   const same = rendered.id === project?.id && rendered.signature === currentSignature;
-  $('render-state').textContent = same ? 'Rendered · ready to play' : 'Edited · render to update';
+  // A mute-only render keeps the score's timeline, so it still plays through
+  // the transport, but every label says which tracks are missing.
+  const muted = rendered.muted ? ` · ${rendered.muted}` : '';
+  $('render-state').textContent = rendered.ranged ? `Rendered range${muted} · WAV player only` : same ? `Rendered${muted} · ready to play` : 'Edited · render to update';
 }
 function updateSourceStatus() {
   $('source-status').textContent = sourceDirty ? 'Unapplied edits' : 'Matches project';
@@ -347,15 +508,19 @@ function syncProject({ redrawTree = true } = {}) {
   if (!sourceDirty) editor.value = serialise();
   if (redrawTree) tree.setProject(project);
   scoreView.setProject(project, browserState.score || {});
+  scoreEditor.setProject(project, browserState.editor || {});
   rackView.setProject(project, browserState.rack || {});
+  // MIDI learn is keyed by project and node id: a switch, undo or removal that loses the node disarms it.
+  if (midiMapper.validate()) { rackView.setMidiLearn(null); status('MIDI learn cancelled: the armed control is no longer in the project.'); }
   const ids = new Set(moduleIDs());
   for (const id of moduleWindows.ids()) if (!ids.has(id)) moduleWindows.dock(id);
   transport?.setProject(project, browserState.transport || {});
   liveInput?.setProject(project);
+  clipLauncher?.setProject(project);
   const scope = scopeState(project);
   transport?.setProbes(probeList(project));
   scopeView.setInputs({ ...scope, labels: probeLabels(project), unresolved: [] });
-  markRenderState(); updateSourceStatus(); saveDraft();
+  markRenderState(); updateSourceStatus(); recordHistory(); saveDraft();
 }
 
 function clearAudio() {
@@ -392,6 +557,7 @@ function openProject(value, { restoreDraft = false, fallbackID } = {}) {
   sourceDraft = sourceDirty ? saved.sourceDraft : '';
   editor.value = sourceDirty ? sourceDraft : serialise();
   restorePanes(); syncProject();
+  undoHistory.reset(historySnapshot(project)); showHistory();
   if (switching) restoreWorkspace();
 }
 
@@ -442,7 +608,7 @@ $('apply-tempo').onclick = () => {
   if (!project || !allowVisualEdit()) return;
   const tempo = Number($('tempo').value);
   if (!Number.isFinite(tempo) || tempo < 1 || tempo > 1000) { status('Tempo must be between 1 and 1000 BPM.', 'error'); return; }
-  project.bpm = tempo; syncProject(); status('Tempo updated. Render to hear the change.');
+  project.bpm = tempo; historyNote = { label: 'tempo change' }; syncProject(); status('Tempo updated. Render to hear the change.');
 };
 
 editor.addEventListener('input', () => {
@@ -469,7 +635,7 @@ async function applySource() {
     if (project?.id !== originID || editor.value !== sourceText) return false;
     sourceDirty = false; sourceDraft = '';
     if (next.id !== project.id) { ++loadSerial; openProject(next); }
-    else { project = next; syncProject(); }
+    else { historyNote = { label: 'source edit' }; project = next; syncProject(); }
     status('Source applied. Score and rack updated.', 'success');
     return true;
   } catch (e) { status(e.message, 'error'); return false; }
@@ -504,11 +670,15 @@ function analyseWave(buffer) {
 async function request(action) {
   if (busy || !project) return;
   if (sourceDirty) { status('Apply or reset source edits before validating or rendering.', 'error'); setPane('json', true); setPane('source', true); return; }
-  busy = true; $('render').disabled = $('validate').disabled = true;
-  const token = ++requestSerial, snapshot = structuredClone(project), signature = soundSignature(snapshot);
+  busy = true; $('render').disabled = $('validate').disabled = true; renderControls.setBusy(true);
+  const token = ++requestSerial, snapshot = structuredClone(project);
   status(action === 'render' ? 'Rendering the signal graph…' : 'Checking project and patch…');
   try {
-    const response = await synthRequest(action, snapshot);
+    // A range or repeats render has its own timeline, so the transport must
+    // not play it in time with the score: give it a signature of its own.
+    const options = action === 'render' ? renderControls.current() : {};
+    const signature = soundSignature(snapshot) + (keepsTimeline(options) ? '' : '|' + JSON.stringify(options));
+    const response = await synthRequest(action, snapshot, options);
     if (!response.ok) throw Error((await response.text()).trim());
     if (token !== requestSerial) return;
     if (action === 'validate') { status('Valid project, module controls, ports and signal graph.', 'success'); return; }
@@ -516,13 +686,36 @@ async function request(action) {
     if (token !== requestSerial) return;
     audio.pause(); audio.removeAttribute('src'); audio.load(); if (wavURL) URL.revokeObjectURL(wavURL);
     wavURL = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' })); audio.src = wavURL; audio.volume = .65;
-    rendered = { id: snapshot.id, signature, bpm: snapshot.bpm };
-    $('download').href = wavURL; $('download').download = slug(snapshot.title) + '.wav'; $('download').setAttribute('aria-disabled', 'false');
+    rendered = { id: snapshot.id, signature, bpm: snapshot.bpm, ranged: !keepsTimeline(options), muted: mutedNote(options.mute) };
+    $('download').href = wavURL; $('download').download = slug(snapshot.title) + renderSuffix(options) + '.wav'; $('download').setAttribute('aria-disabled', 'false');
     $('peak').textContent = db(stats.peak); $('rms').textContent = db(stats.rms); $('clipped').textContent = stats.clipped_samples;
     markRenderState(); analyseWave(buffer); transport?.renderedReady();
-    status(`${stats.seconds.toFixed(2)}s rendered in ${stats.render_seconds.toFixed(2)}s · ${(stats.seconds / stats.render_seconds).toFixed(1)}× realtime. Press play to listen.` + (stats.clipped_samples ? ' Lower output.gain to avoid clipping.' : ''), stats.clipped_samples ? 'error' : 'success');
+    status(`${stats.seconds.toFixed(2)}s rendered in ${stats.render_seconds.toFixed(2)}s · ${(stats.seconds / stats.render_seconds).toFixed(1)}× realtime. ${rendered.muted ? `Rendered with ${rendered.muted}. ` : ''}${rendered.ranged ? 'Play the range in the WAV player.' : 'Press play to listen.'}` + (stats.clipped_samples ? ' Lower output.gain to avoid clipping.' : ''), stats.clipped_samples ? 'error' : 'success');
   } catch (e) { if (token === requestSerial) status(e.message, 'error'); }
-  finally { busy = false; $('render').disabled = $('validate').disabled = false; }
+  finally { busy = false; $('render').disabled = $('validate').disabled = false; renderControls.setBusy(false); }
+}
+// One WAV per unmuted track (every other track muted) with the same range and
+// repeats, downloaded as one stored ZIP.
+async function renderStems() {
+  if (busy || !project) return;
+  if (sourceDirty) { status('Apply or reset source edits before rendering.', 'error'); return; }
+  busy = true; $('render').disabled = $('validate').disabled = true; renderControls.setBusy(true);
+  const token = ++requestSerial, snapshot = structuredClone(project), name = slug(snapshot.title);
+  try {
+    const options = renderControls.current(), jobs = stemRenders(trackIDs(snapshot), options);
+    if (!jobs.length) throw Error('No unmuted tracks to render as stems.');
+    const suffix = renderSuffix({ ...options, mute: [] }), files = [];
+    for (const [i, job] of jobs.entries()) {
+      status(`Rendering stem ${i + 1} of ${jobs.length}: ${job.track}…`);
+      const response = await synthRequest('render', snapshot, job.options);
+      if (!response.ok) throw Error(`${job.track}: ${(await response.text()).trim()}`);
+      files.push({ name: `${name}-${job.track}${suffix}.wav`, data: new Uint8Array(await response.arrayBuffer()) });
+      if (token !== requestSerial) return;
+    }
+    downloadBlob(new Blob(zipStored(files), { type: 'application/zip' }), `${name}-stems${suffix}.zip`);
+    status(`Rendered ${files.length} stem${files.length === 1 ? '' : 's'}: ${jobs.map(job => job.track).join(', ')}.`, 'success');
+  } catch (e) { if (token === requestSerial) status(e.message, 'error'); }
+  finally { busy = false; $('render').disabled = $('validate').disabled = false; renderControls.setBusy(false); }
 }
 $('render').onclick = () => request('render'); $('validate').onclick = () => request('validate');
 window.addEventListener('resize', drawWave);

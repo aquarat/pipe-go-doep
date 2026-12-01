@@ -1,0 +1,1108 @@
+{
+  "version": 1,
+  "id": "c4e90d6c-9c2a-4d9b-a646-99367b8bc23a",
+  "title": "Tidepool Chains",
+  "sample_rate": 44100,
+  "bpm": 112,
+  "beats": 36,
+  "tail_seconds": 2.5,
+  "seed": 20261201,
+  "tracks": [
+    {
+      "id": "lead",
+      "transpose": 0,
+      "patterns": {
+        "f1": [
+          {
+            "note": "A4",
+            "beats": 1.5,
+            "fx": {
+              "vibrato_depth": 0.25,
+              "vibrato_rate": 5.5
+            }
+          },
+          {
+            "note": "G4",
+            "beats": 0.5
+          },
+          {
+            "note": "F4",
+            "beats": 1
+          },
+          {
+            "note": "C5",
+            "beats": 1,
+            "fx": {
+              "slide": 0.2
+            }
+          }
+        ],
+        "d1": [
+          {
+            "note": "D5",
+            "beats": 2,
+            "gate": 0.95,
+            "fx": {
+              "vibrato_depth": 0.3,
+              "vibrato_rate": 5.5
+            }
+          },
+          {
+            "note": "C5",
+            "beats": 0.5
+          },
+          {
+            "note": "A4",
+            "beats": 0.5
+          },
+          {
+            "note": "F4",
+            "beats": 1
+          }
+        ],
+        "b1": [
+          {
+            "note": "F4",
+            "beats": 0.5,
+            "velocity": 0.8
+          },
+          {
+            "note": "G4",
+            "beats": 0.5,
+            "velocity": 0.8
+          },
+          {
+            "note": "A4",
+            "beats": 1
+          },
+          {
+            "note": "Bb4",
+            "beats": 1
+          },
+          {
+            "note": "D5",
+            "beats": 1,
+            "fx": {
+              "slide": 0.125
+            }
+          }
+        ],
+        "c1": [
+          {
+            "note": "C5",
+            "beats": 3,
+            "gate": 0.9,
+            "fx": {
+              "vibrato_depth": 0.35,
+              "vibrato_rate": 6
+            }
+          },
+          {
+            "note": ".",
+            "beats": 0.5
+          },
+          {
+            "note": "G4",
+            "beats": 0.5,
+            "velocity": 0.7,
+            "fx": {
+              "delay": 0.125
+            }
+          }
+        ],
+        "c2": [
+          {
+            "note": "E5",
+            "beats": 1,
+            "fx": {
+              "slide": 0.1
+            }
+          },
+          {
+            "note": "D5",
+            "beats": 0.5
+          },
+          {
+            "note": "C5",
+            "beats": 0.5
+          },
+          {
+            "note": "Bb4",
+            "beats": 1
+          },
+          {
+            "note": "G4",
+            "beats": 1,
+            "fx": {
+              "slide": 0.25
+            }
+          }
+        ],
+        "end": [
+          {
+            "note": "F4",
+            "beats": 4,
+            "gate": 0.9,
+            "fx": {
+              "slide": 0.25,
+              "vibrato_depth": 0.3,
+              "vibrato_rate": 5
+            }
+          }
+        ]
+      },
+      "order": [
+        "f1",
+        "d1",
+        "b1",
+        "c1",
+        "f1",
+        "d1",
+        "b1",
+        "c2",
+        "end"
+      ]
+    },
+    {
+      "id": "arp",
+      "transpose": 0,
+      "groove": {
+        "grid": 0.5,
+        "weights": [
+          7,
+          5
+        ]
+      },
+      "patterns": {
+        "maj": [
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          }
+        ],
+        "min": [
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.8,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          },
+          {
+            "note": "C4",
+            "beats": 0.5,
+            "gate": 0.7,
+            "velocity": 0.55,
+            "fx": {
+              "arp": [
+                0,
+                3,
+                7,
+                12
+              ],
+              "arp_speed": 0.125
+            }
+          }
+        ],
+        "maj_end": [
+          {
+            "note": "C4",
+            "beats": 4,
+            "gate": 0.9,
+            "velocity": 0.7,
+            "fx": {
+              "arp": [
+                0,
+                4,
+                7,
+                12,
+                16,
+                19
+              ],
+              "arp_speed": 0.0833
+            }
+          }
+        ]
+      },
+      "order": [
+        {
+          "pattern": "maj",
+          "transpose": 5
+        },
+        {
+          "pattern": "min",
+          "transpose": 2
+        },
+        {
+          "pattern": "maj",
+          "transpose": -2
+        },
+        "maj",
+        {
+          "pattern": "maj",
+          "transpose": 5
+        },
+        {
+          "pattern": "min",
+          "transpose": 2
+        },
+        {
+          "pattern": "maj",
+          "transpose": -2
+        },
+        "maj",
+        {
+          "pattern": "maj_end",
+          "transpose": 5
+        }
+      ]
+    },
+    {
+      "id": "bass",
+      "transpose": 0,
+      "groove": {
+        "grid": 0.5,
+        "weights": [
+          7,
+          5
+        ]
+      },
+      "patterns": {
+        "root": [
+          {
+            "note": "C3",
+            "beats": 1,
+            "gate": 0.8
+          },
+          {
+            "note": ".",
+            "beats": 0.5
+          },
+          {
+            "note": "C3",
+            "beats": 0.5,
+            "gate": 0.6,
+            "velocity": 0.7
+          },
+          {
+            "note": "C4",
+            "beats": 1,
+            "gate": 0.8,
+            "fx": {
+              "slide": 0.1
+            }
+          },
+          {
+            "note": "G3",
+            "beats": 0.5,
+            "gate": 0.7
+          },
+          {
+            "note": "G2",
+            "beats": 0.5,
+            "gate": 0.6,
+            "velocity": 0.75,
+            "fx": {
+              "every": 2,
+              "every_offset": 1
+            }
+          }
+        ],
+        "end": [
+          {
+            "note": "C3",
+            "beats": 4,
+            "gate": 0.9
+          }
+        ]
+      },
+      "order": [
+        {
+          "pattern": "root",
+          "transpose": 5
+        },
+        {
+          "pattern": "root",
+          "transpose": 2
+        },
+        {
+          "pattern": "root",
+          "transpose": -2
+        },
+        "root",
+        {
+          "pattern": "root",
+          "transpose": 5
+        },
+        {
+          "pattern": "root",
+          "transpose": 2
+        },
+        {
+          "pattern": "root",
+          "transpose": -2
+        },
+        "root",
+        {
+          "pattern": "end",
+          "transpose": 5
+        }
+      ]
+    },
+    {
+      "id": "hat",
+      "transpose": 0,
+      "groove": {
+        "grid": 0.5,
+        "weights": [
+          7,
+          5
+        ]
+      },
+      "patterns": {
+        "beat": [
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.9,
+            "fx": {
+              "cut": 0.06
+            }
+          },
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.5,
+            "fx": {
+              "cut": 0.04,
+              "chance": 0.7
+            }
+          },
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.9,
+            "fx": {
+              "cut": 0.06
+            }
+          },
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.5,
+            "fx": {
+              "cut": 0.04,
+              "retrigger": 2
+            }
+          },
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.9,
+            "fx": {
+              "cut": 0.06
+            }
+          },
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.5,
+            "fx": {
+              "cut": 0.04,
+              "chance": 0.7
+            }
+          },
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.9,
+            "fx": {
+              "cut": 0.06
+            }
+          },
+          {
+            "note": "C6",
+            "beats": 0.5,
+            "velocity": 0.5,
+            "fx": {
+              "cut": 0.3,
+              "retrigger": 3,
+              "chance": 0.5
+            }
+          }
+        ],
+        "end": [
+          {
+            "note": "C6",
+            "beats": 1,
+            "fx": {
+              "cut": 0.1
+            }
+          },
+          {
+            "note": ".",
+            "beats": 3
+          }
+        ]
+      },
+      "order": [
+        "beat",
+        "beat",
+        "beat",
+        "beat",
+        "beat",
+        "beat",
+        "beat",
+        "beat",
+        "end"
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "lead_seq",
+      "type": "sequence",
+      "track": "lead"
+    },
+    {
+      "id": "lead_osc",
+      "type": "pulse",
+      "params": {
+        "duty": 0.25
+      }
+    },
+    {
+      "id": "lead_shape",
+      "type": "adsr",
+      "params": {
+        "attack": 0.008,
+        "decay": 0.12,
+        "sustain": 0.6,
+        "release": 0.18
+      }
+    },
+    {
+      "id": "lead_filter",
+      "type": "lowpass",
+      "params": {
+        "cutoff": 3600
+      }
+    },
+    {
+      "id": "lead_env",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "lead_vel",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "lead_level",
+      "type": "vca",
+      "params": {
+        "gain": 0.15
+      }
+    },
+    {
+      "id": "lead_pan",
+      "type": "pan",
+      "params": {
+        "pan": -0.2
+      }
+    },
+    {
+      "id": "arp_seq",
+      "type": "sequence",
+      "track": "arp"
+    },
+    {
+      "id": "arp_osc",
+      "type": "pulse",
+      "params": {
+        "duty": 0.125
+      }
+    },
+    {
+      "id": "arp_shape",
+      "type": "adsr",
+      "params": {
+        "attack": 0.002,
+        "decay": 0.09,
+        "sustain": 0.35,
+        "release": 0.08
+      }
+    },
+    {
+      "id": "arp_filter",
+      "type": "lowpass",
+      "params": {
+        "cutoff": 2600
+      }
+    },
+    {
+      "id": "arp_env",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "arp_vel",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "arp_level",
+      "type": "vca",
+      "params": {
+        "gain": 0.07
+      }
+    },
+    {
+      "id": "arp_pan",
+      "type": "pan",
+      "params": {
+        "pan": 0.35
+      }
+    },
+    {
+      "id": "bass_seq",
+      "type": "sequence",
+      "track": "bass"
+    },
+    {
+      "id": "bass_osc",
+      "type": "triangle",
+      "params": {}
+    },
+    {
+      "id": "bass_shape",
+      "type": "adsr",
+      "params": {
+        "attack": 0.004,
+        "decay": 0.1,
+        "sustain": 0.7,
+        "release": 0.08
+      }
+    },
+    {
+      "id": "bass_env",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "bass_vel",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "bass_level",
+      "type": "vca",
+      "params": {
+        "gain": 0.3
+      }
+    },
+    {
+      "id": "bass_pan",
+      "type": "pan",
+      "params": {
+        "pan": 0
+      }
+    },
+    {
+      "id": "hat_seq",
+      "type": "sequence",
+      "track": "hat"
+    },
+    {
+      "id": "hat_osc",
+      "type": "noise",
+      "params": {
+        "freq": 12000,
+        "short": 0
+      }
+    },
+    {
+      "id": "hat_shape",
+      "type": "adsr",
+      "params": {
+        "attack": 0.0005,
+        "decay": 0.03,
+        "sustain": 0.1,
+        "release": 0.03
+      }
+    },
+    {
+      "id": "hat_filter",
+      "type": "lowpass",
+      "params": {
+        "cutoff": 9000
+      }
+    },
+    {
+      "id": "hat_env",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "hat_vel",
+      "type": "vca",
+      "params": {}
+    },
+    {
+      "id": "hat_level",
+      "type": "vca",
+      "params": {
+        "gain": 0.05
+      }
+    },
+    {
+      "id": "hat_pan",
+      "type": "pan",
+      "params": {
+        "pan": 0.25
+      }
+    },
+    {
+      "id": "mix_l",
+      "type": "mixer",
+      "params": {}
+    },
+    {
+      "id": "echo_l",
+      "type": "delay",
+      "params": {
+        "time": 0.4017857142857143,
+        "feedback": 0.3,
+        "mix": 0.2
+      }
+    },
+    {
+      "id": "mix_r",
+      "type": "mixer",
+      "params": {}
+    },
+    {
+      "id": "echo_r",
+      "type": "delay",
+      "params": {
+        "time": 0.2678571428571429,
+        "feedback": 0.3,
+        "mix": 0.2
+      }
+    }
+  ],
+  "connections": [
+    {
+      "from": "lead_seq.freq",
+      "to": "lead_osc.freq"
+    },
+    {
+      "from": "lead_osc.out",
+      "to": "lead_filter.in"
+    },
+    {
+      "from": "lead_seq.gate",
+      "to": "lead_shape.gate"
+    },
+    {
+      "from": "lead_seq.trigger",
+      "to": "lead_shape.trigger"
+    },
+    {
+      "from": "lead_filter.out",
+      "to": "lead_env.in"
+    },
+    {
+      "from": "lead_shape.out",
+      "to": "lead_env.gain"
+    },
+    {
+      "from": "lead_env.out",
+      "to": "lead_vel.in"
+    },
+    {
+      "from": "lead_seq.velocity",
+      "to": "lead_vel.gain"
+    },
+    {
+      "from": "lead_vel.out",
+      "to": "lead_level.in"
+    },
+    {
+      "from": "lead_level.out",
+      "to": "lead_pan.in"
+    },
+    {
+      "from": "arp_seq.freq",
+      "to": "arp_osc.freq"
+    },
+    {
+      "from": "arp_osc.out",
+      "to": "arp_filter.in"
+    },
+    {
+      "from": "arp_seq.gate",
+      "to": "arp_shape.gate"
+    },
+    {
+      "from": "arp_seq.trigger",
+      "to": "arp_shape.trigger"
+    },
+    {
+      "from": "arp_filter.out",
+      "to": "arp_env.in"
+    },
+    {
+      "from": "arp_shape.out",
+      "to": "arp_env.gain"
+    },
+    {
+      "from": "arp_env.out",
+      "to": "arp_vel.in"
+    },
+    {
+      "from": "arp_seq.velocity",
+      "to": "arp_vel.gain"
+    },
+    {
+      "from": "arp_vel.out",
+      "to": "arp_level.in"
+    },
+    {
+      "from": "arp_level.out",
+      "to": "arp_pan.in"
+    },
+    {
+      "from": "bass_seq.freq",
+      "to": "bass_osc.freq"
+    },
+    {
+      "from": "bass_seq.gate",
+      "to": "bass_shape.gate"
+    },
+    {
+      "from": "bass_seq.trigger",
+      "to": "bass_shape.trigger"
+    },
+    {
+      "from": "bass_osc.out",
+      "to": "bass_env.in"
+    },
+    {
+      "from": "bass_shape.out",
+      "to": "bass_env.gain"
+    },
+    {
+      "from": "bass_env.out",
+      "to": "bass_vel.in"
+    },
+    {
+      "from": "bass_seq.velocity",
+      "to": "bass_vel.gain"
+    },
+    {
+      "from": "bass_vel.out",
+      "to": "bass_level.in"
+    },
+    {
+      "from": "bass_level.out",
+      "to": "bass_pan.in"
+    },
+    {
+      "from": "hat_osc.out",
+      "to": "hat_filter.in"
+    },
+    {
+      "from": "hat_seq.gate",
+      "to": "hat_shape.gate"
+    },
+    {
+      "from": "hat_seq.trigger",
+      "to": "hat_shape.trigger"
+    },
+    {
+      "from": "hat_filter.out",
+      "to": "hat_env.in"
+    },
+    {
+      "from": "hat_shape.out",
+      "to": "hat_env.gain"
+    },
+    {
+      "from": "hat_env.out",
+      "to": "hat_vel.in"
+    },
+    {
+      "from": "hat_seq.velocity",
+      "to": "hat_vel.gain"
+    },
+    {
+      "from": "hat_vel.out",
+      "to": "hat_level.in"
+    },
+    {
+      "from": "hat_level.out",
+      "to": "hat_pan.in"
+    },
+    {
+      "from": "lead_pan.left",
+      "to": "mix_l.a"
+    },
+    {
+      "from": "arp_pan.left",
+      "to": "mix_l.b"
+    },
+    {
+      "from": "bass_pan.left",
+      "to": "mix_l.c"
+    },
+    {
+      "from": "hat_pan.left",
+      "to": "mix_l.d"
+    },
+    {
+      "from": "mix_l.out",
+      "to": "echo_l.in"
+    },
+    {
+      "from": "lead_pan.right",
+      "to": "mix_r.a"
+    },
+    {
+      "from": "arp_pan.right",
+      "to": "mix_r.b"
+    },
+    {
+      "from": "bass_pan.right",
+      "to": "mix_r.c"
+    },
+    {
+      "from": "hat_pan.right",
+      "to": "mix_r.d"
+    },
+    {
+      "from": "mix_r.out",
+      "to": "echo_r.in"
+    }
+  ],
+  "output": {
+    "left": "echo_l.out",
+    "right": "echo_r.out",
+    "gain": 0.8
+  }
+}

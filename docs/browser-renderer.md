@@ -48,6 +48,15 @@ can be retried. Validation returns `{"valid":true}`; rendering returns stereo
 PCM16 `audio/wav`, `X-Render-Stats` and a WAV attachment filename. Invalid scores
 return readable 400 response bodies. Runtime/worker failures reject the Promise.
 
+An optional third argument, `synthRequest('render', project, options)`, passes
+engine render options `{mute, start_beat, end_beat, repeats}` (see
+[live-engine.md](live-engine.md#offline-render-options)); `{}` or omitted renders
+the whole score. The native server receives them as the JSON query parameter
+`/api/render?options=…`, the worker as `options` on its request message and the
+bridge as a third string argument. Unknown fields are rejected, and a render with
+options may produce at most 300 seconds of audio (repeats can exceed the 90-second
+score budget).
+
 The browser accepts at most 2 MiB of UTF-8 JSON, 48 kHz, 90 seconds including tail,
 and 128 nodes. Go rechecks the byte cap and interactive budgets before compiling
 or rendering, in addition to every existing score/graph validation rule. Only one
@@ -66,9 +75,9 @@ healthy worker available for reuse.
 
 The classic worker imports `wasm_exec.js`, instantiates the WASM binary and starts
 Go. Go retains exactly one `js.Func` for its lifetime and publishes the synchronous
-worker-local bridge `pipeGoDoepRequest(action, jsonString)`. The worker sends
+worker-local bridge `pipeGoDoepRequest(action, jsonString[, optionsJSON])`. The worker sends
 `{type:'ready'}` only after that bridge exists. The UI sends
-`{type:'request', id, action, json}`; replies are
+`{type:'request', id, action, json, options?}`; replies are
 `{type:'result', id, status, contentType, body, stats?, error?}`. Fatal runtime
 failure uses `{type:'fatal', error}`.
 

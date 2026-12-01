@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const files = new Map(await Promise.all(['detached-window.js', 'pane-windows.js', 'pane-windows.css', 'score-view.js', 'score-view.css', 'rack-view.css', 'workbench.css'].map(async name => [name, await readFile(new URL(name, import.meta.url))])));
+const files = new Map(await Promise.all(['detached-window.js', 'pane-windows.js', 'pane-windows.css', 'score-view.js', 'score-model.js', 'score-view.css', 'rack-view.css', 'workbench.css'].map(async name => [name, await readFile(new URL(name, import.meta.url))])));
 const fixture = `<!doctype html><html lang="en"><head>
   <link rel="stylesheet" href="/workbench.css"><link rel="stylesheet" href="/score-view.css">
   <link rel="stylesheet" href="/rack-view.css"><link rel="stylesheet" href="/pane-windows.css"><link rel="stylesheet" href="/late.css">

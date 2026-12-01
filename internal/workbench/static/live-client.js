@@ -13,13 +13,14 @@ const LIVE_BLOCK = 1024, LIVE_AHEAD_MIN = .02, LIVE_AHEAD_MAX = .1;
 function structureOf(project) {
   return JSON.stringify([project.version, project.sample_rate, project.bpm,
     project.beats, project.tail_seconds, project.seed, project.tracks,
-    project.connections, project.nodes?.map(node => [node.id, node.type, node.track]),
+    // Cable trims (scale/offset) are parameters, as in the engine.
+    project.connections?.map?.(c => [c?.from, c?.to]), project.nodes?.map(node => [node.id, node.type, node.track]),
     project.output?.left, project.output?.right]);
 }
 
 // All public asynchronous methods settle to true (applied) or false (superseded /
 // failed). Errors also go to onError, including fire-and-forget project updates.
-export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) {
+export function createLiveTransport({ onState, onTime, onError, onProbe, onClips } = {}) {
   let context, node, nodePromise, worker, workerPromise, boot, pending;
   let destroyed = false, epoch = 0, reconciled = -1, nextID = 0;
   let json, structure, appliedStructure, projectVersion = 0, appliedVersion = -1, engineOpen = false;
@@ -37,13 +38,17 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
   // Probe list (JSON), latest wins. engineProbes is what the current worker's
   // engine holds; a fresh worker holds none, so probes are resent after restart.
   let probes = '[]', engineProbes = '[]';
+  // Live cue mode (see docs/live-mode.md): performing rides on the next read
+  // until the engine has it; cues ride once. clipStates holds each read's
+  // reported clips until the speakers reach that frame.
+  let performing = false, enginePerforming = false, cues = [], clipStates = [];
   const waiters = new Map();
-  const state = { playing: false, ready: false, position: 0, duration: 0, buffering: false, underruns: 0, monitoring: false, inputAhead: .03 };
+  const state = { playing: false, ready: false, position: 0, duration: 0, buffering: false, underruns: 0, monitoring: false, inputAhead: .03, performing: false };
   const callback = (fn, value) => { try { fn?.(value); } catch (error) { console.error(error); } };
   const emit = () => callback(onState, { ...state });
   const time = value => { state.position = value; callback(onTime, value); };
   const errorMessage = error => error?.message || String(error);
-  const clamp = seconds => Math.max(0, Math.min(state.ready ? state.duration : Infinity,
+  const clamp = seconds => Math.max(0, Math.min(state.ready && !performing ? state.duration : Infinity,
     Number.isFinite(seconds) ? seconds : 0));
 
   function settle(value, current = epoch) {
@@ -53,7 +58,7 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
   const audible = () => mode === 'play' || mode === 'grain';
   const ahead = () => inputEnabled ? liveAhead : PLAY_AHEAD;
   function reset(active = false) {
-    sent = consumed = sentBlocks = consumedBlocks = 0; eof = false; primed = false; progressAt = null;
+    sent = consumed = sentBlocks = consumedBlocks = 0; eof = false; primed = false; progressAt = null; clipStates = [];
     node?.port.postMessage({ type: 'reset', epoch, sampleRate: sourceRate,
       position: target * sourceRate, active, reportFrames: inputEnabled ? 128 : 512 });
   }
@@ -80,7 +85,7 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
     worker?.terminate(); worker = undefined; workerPromise = undefined;
     if (boot) { clearTimeout(boot.timer); boot.reject(error); boot = undefined; }
     if (pending) { clearTimeout(pending.timer); pending.reject(error); pending = undefined; }
-    engineOpen = false; appliedVersion = -1; state.ready = false; engineProbes = '[]';
+    engineOpen = false; appliedVersion = -1; state.ready = false; engineProbes = '[]'; enginePerforming = false;
     voicesSentVersion = -1;
   }
   function startWorker() {
@@ -154,6 +159,9 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
         if (audible()) {
           const at = performance.now();
           progressAt = { position: data.position, at };
+          let clips = null;
+          while (clipStates.length && clipStates[0].frame <= data.position) clips = clipStates.shift();
+          if (clips) callback(onClips, clips);
           // Live input makes reports frequent; views need at most ~60 a second.
           if (!inputEnabled || at - timeAt >= 15 || data.ended) { timeAt = at; time(data.position / sourceRate); }
           else state.position = data.position / sourceRate;
@@ -202,11 +210,15 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
       if (appliedVersion !== projectVersion || !engineOpen) {
         const version = projectVersion;
         const shape = structure;
+        if (!engineOpen) enginePerforming = false;
         const result = await request(engineOpen ? 'update' : 'open', json, current);
         // Even stale successful mutations happened in the worker: record them so
         // the next revision updates that engine rather than reopening blindly.
         engineOpen = true; appliedVersion = version; appliedStructure = shape;
         sourceRate = result.sampleRate; totalFrames = result.frames;
+        // An edit in live mode keeps the engine's position (rescaled to a new
+        // sample rate); a fresh engine starts at 0.
+        if (Number.isFinite(result.position)) enginePosition = result.position;
         if (destroyed || current !== epoch) return;
       }
       await syncProbes(current);
@@ -216,12 +228,18 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
         throw new Error('Loop must span at least one project sample frame');
       }
       target = clamp(target);
-      if (mode === 'play' && loop.enabled && loop.end > loop.start &&
+      if (!performing && mode === 'play' && loop.enabled && loop.end > loop.start &&
           (target < loop.start || target >= Math.min(loop.end, state.duration))) target = Math.min(loop.start, state.duration);
-      const result = await request('seek', { frame: Math.round(target * sourceRate) }, current);
-      if (destroyed || current !== epoch) return;
-      enginePosition = result.position;
-      target = enginePosition / sourceRate;
+      // In live cue mode a seek restarts every track on the song, so pausing,
+      // resuming and edits carry on from the engine's position instead.
+      if (performing && enginePerforming && Math.abs(target * sourceRate - enginePosition) < sourceRate / 2) target = enginePosition / sourceRate;
+      else {
+        // Live mode may run past the song, but the engine seeks within it.
+        const result = await request('seek', { frame: Math.min(totalFrames, Math.round(target * sourceRate)) }, current);
+        if (destroyed || current !== epoch) return;
+        enginePosition = result.position;
+        target = enginePosition / sourceRate;
+      }
       grainEnd = Math.min(totalFrames, enginePosition + Math.round(sourceRate * .08));
       reset(); reconciled = current; time(target); emit();
       if (mode === 'idle') { state.buffering = false; settle(true); emit(); return; }
@@ -243,8 +261,8 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
     while (!destroyed && current === epoch && sent - consumed < Math.ceil(sourceRate * ahead()) && sentBlocks - consumedBlocks < 24 && !eof) {
       if (appliedVersion !== projectVersion || probes !== engineProbes) { requested = true; return; }
       const free = mode === 'monitor';
-      const looping = mode === 'play' && loop.enabled && loop.start < state.duration;
-      const end = free ? Infinity : mode === 'grain' ? grainEnd : looping ? Math.min(totalFrames, Math.round(loop.end * sourceRate)) : totalFrames;
+      const looping = !performing && mode === 'play' && loop.enabled && loop.start < state.duration;
+      const end = free || (performing && mode === 'play') ? Infinity : mode === 'grain' ? grainEnd : looping ? Math.min(totalFrames, Math.round(loop.end * sourceRate)) : totalFrames;
       if (enginePosition >= end) {
         if (looping) {
           const result = await request('seek', { frame: Math.round(loop.start * sourceRate) }, current);
@@ -262,8 +280,16 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
         payload.voices = voices; voicesSentVersion = voicesVersion;
         voices = Object.fromEntries(Object.entries(voices).map(([track, voice]) => [track, { ...voice, retrigger: false }]));
       }
+      const sentCues = performing && !free ? cues.splice(0) : [];
+      if (performing !== enginePerforming) payload.perform = performing;
+      if (sentCues.length) payload.cues = sentCues;
       const result = await request('read', payload, current);
+      if ('perform' in payload) enginePerforming = payload.perform;
       if (current !== epoch || destroyed) return;
+      if (!free) {
+        const clips = { performing: !!result.performing, clips: Array.isArray(result.clips) ? result.clips : [], frame: result.position + result.frames, sampleRate: sourceRate };
+        if (clipStates.length < 64) clipStates.push(clips); else clipStates[clipStates.length - 1] = clips;
+      }
       if (!(result.body instanceof Float32Array) || result.body.length !== result.frames * 2 || result.frames < 0 || result.frames > count) throw new Error('Invalid live PCM block');
       if (!result.frames) {
         eof = true; node.port.postMessage({ type: 'eof', epoch: current }); break;
@@ -405,6 +431,30 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
           retrigger: !!voice.retrigger || (voicesVersion !== voicesSentVersion && !!voices?.[track]?.retrigger) };
       }
       voices = merged; voicesVersion++;
+      if (context && mode !== 'idle') kick();
+    },
+    // Live cue mode: on plays clips instead of the song (entering keeps every
+    // track on its song order); off returns to the song. Takes effect on the
+    // next block read.
+    setPerformance(on) {
+      if (destroyed) return;
+      performing = !!on; state.performing = performing;
+      if (!performing) cues = [];
+      emit();
+      if (context && mode !== 'idle') kick();
+    },
+    // [{track, pattern, transpose} | {track, entry} | {track, stop: true}], each
+    // with optional quantize ("pattern", "now", "1".."16"). Sent with the next
+    // read while playing; queued while stopped.
+    cue(list) {
+      if (destroyed) return;
+      if (!performing) { callback(onError, 'Turn on live mode before cueing clips'); return; }
+      // Only the latest cue per track matters (the engine replaces pending
+      // cues too), which also keeps a long-stopped queue within MaxCues.
+      for (const item of list) {
+        cues = cues.filter(cue => cue?.track !== item?.track);
+        cues.push(item);
+      }
       if (context && mode !== 'idle') kick();
     },
     // Transport seconds being heard at performance.now() time `at` (play mode),

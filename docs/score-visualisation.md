@@ -67,9 +67,78 @@ view.destroy();
 | `follow` | Whether playback automatically follows the selected track. |
 
 Restore the merged state in `setProject`; invalid indexes and numeric values are
-clamped. Initial restoration does not synchronously emit state changes. Projects
-are read-only and may be incomplete while editing. No synthetic project IDs or
+clamped. Initial restoration does not synchronously emit state changes. The view
+treats projects as read-only (edits come from the pattern editor below) and they
+may be incomplete while editing. No synthetic project IDs or
 audio graph changes are made by this component.
+
+## Pattern editor
+
+Below the view, `static/score-editor.js` (with `score-editor.css`) edits one
+pattern of one track from the keyboard, in the spirit of the Dirtywave M8's
+phrase view but with decimal values and desktop shortcuts. The view stays
+read-only; picking an occurrence or step in the view (or playback follow) points
+the editor at that order entry's pattern and row, except while any editor control
+has focus. The editor scrolls only its own grid, and only while the grid has focus,
+so edits elsewhere never move the page.
+
+```js
+const editor = createScoreEditor(root, { onEdit, onPreview, onStateChange, onStatus });
+editor.setProject(project, savedEditorState);   // after every project change
+editor.select({ track, order, row });            // follow the score view
+```
+
+`onEdit(change, { label, coalesce })` receives a **function** from a project to a
+new project (built from `static/score-edit.js`) and resolves to whether it was
+applied. The function captures the pattern, cursor and selection of the keypress
+that made it. The workbench queues these, applies each to the latest project, checks
+the result with the synth's `validate`, then applies it like any other edit, so
+the grid only ever shows the applied project and live playback follows. A refused
+edit leaves the project unchanged and puts the synth's message in the status bar.
+
+**Layout.** Toolbar: track, pattern, New (16 rest steps), Clone, Delete (only an
+unused pattern), the note-entry octave and the cursor advance after each entry.
+Order row: one button per order entry (`3 a1 +5` = third entry, pattern `a1`,
+transposed +5); click one to select it and edit its pattern. Add inserts the
+pattern being edited after the selected entry, Set makes the selected entry play
+it, Remove, ◀ / ▶ reorder, Transpose sets the entry's chain transpose (−48..48;
+written as a plain string when 0). The grid is an ARIA `grid` with a roving
+focusable cell; rows are steps with their offset in beats, columns NOTE, BEATS,
+VEL, GATE and FX. Unset velocity/gate show their defaults (1, .85) dimmed.
+Effects show as editable text, e.g. `arp 0 4 7 · slide .25`.
+
+| Keys (grid focused) | Action |
+| --- | --- |
+| Arrows, PageUp/PageDown, Home/End, Ctrl/⌘+Home/End | Move the cursor |
+| Shift + any of those, Shift+click | Extend the selection; Escape drops it; Ctrl/⌘+A selects all |
+| `A`–`'`, `W`–`P` (note column) | Enter a note with the live-input piano layout at the editor's octave; `Z` / `X` octave down / up |
+| `.` or `-` (note column) | Rest |
+| Digits, `.` (beats/velocity/gate) | Start typing a decimal (`.25`, `80%`); Enter commits, Escape cancels. Empty velocity/gate means default |
+| Enter / F2 / double-click | Edit the cell as text (notes `C#4`, `Bb2`; effects `key value…`, separated by spaces, `,`, `;` or `·`). Enter or Tab commits, Escape cancels; clicking elsewhere in the page commits, switching to another window keeps the edit open |
+| Alt+↑ / Alt+↓ | Nudge: note ±1 (Shift ±12), beats ±.25 (Shift ±1), velocity/gate ±.01 (Shift ±.1). Repeats coalesce into one undo step |
+| Delete | Clear the selected cells (notes become rests, velocity/gate/fx return to defaults; beats are kept) |
+| Insert or Ctrl/⌘+Enter | Insert a rest step at the cursor, as long as the cursor's step |
+| Backspace | Remove the selected steps (a pattern keeps at least one) |
+| Ctrl/⌘+C / X / V | Copy / cut / paste. Paste overwrites the copied columns from the cursor row down and adds steps past the end; Ctrl/⌘+Shift+V inserts rows first |
+| Ctrl/⌘+D | Fill: copy the first selected row down the selection |
+| Ctrl/⌘+I | Interpolate from the first to the last selected row (notes to the nearest semitone, rests stay rests) |
+| Alt+R | Randomise notes, velocity or gate within the range the selection already spans |
+| Ctrl/⌘+Z, Ctrl/⌘+Shift+Z, Ctrl+Y | Workbench undo / redo |
+
+Buttons under the grid do the same. The clipboard belongs to the page (it is not
+the system clipboard) and works across patterns and tracks. Clone copies the
+pattern as `name_2` (then `_3`…); if the selected order entry plays that pattern
+it now plays the copy, so one occurrence can diverge from the others.
+
+While the grid has focus, live input's computer keys stay quiet: any element
+inside `[data-keyboard-owner]` counts as editable for `live-input-ui.js`. With
+**Play live** on and nothing held on the keys or MIDI, an entered note is
+previewed for 180 ms on the edited track; live input's track is borrowed for the
+preview and handed back afterwards, and a real key or MIDI note ends it at once.
+
+Editor state (`track`, `pattern`, `order`, `row`, `col`, `octave`, `advance`) is
+saved in browser storage under `editor`, like the view's state. Patterns longer
+than 4096 steps show their first 4096 rows.
 
 ## Rendering and limits
 

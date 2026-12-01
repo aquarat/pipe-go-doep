@@ -84,3 +84,10 @@ export function listSavedProjects(storage) {
   }
   return projects.sort((a, b) => b.updated - a.updated);
 }
+
+// The project as an undo snapshot: everything except tree expansion, which is
+// navigation rather than an edit and stays as it is across undo/redo.
+export function historySnapshot(project) {
+  const ui = project._ui && typeof project._ui === 'object' ? { ...project._ui, tree_expanded: undefined } : project._ui;
+  return JSON.stringify({ ...project, _ui: ui });
+}

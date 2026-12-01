@@ -3,7 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const source = Buffer.from(await readFile(new URL('./score-view.js', import.meta.url), 'utf8')).toString('base64');
+// data: modules cannot resolve relative imports, so inline score-model.js too.
+const model = Buffer.from(await readFile(new URL('./score-model.js', import.meta.url), 'utf8')).toString('base64');
+const source = Buffer.from((await readFile(new URL('./score-view.js', import.meta.url), 'utf8')).replace("from './score-model.js'", `from 'data:text/javascript;base64,${model}'`)).toString('base64');
 const css = await readFile(new URL('./score-view.css', import.meta.url), 'utf8');
 const project = { bpm: 120, beats: 32, tracks: [{ id: 'lead', patterns: { 'a/~': [{ note: 'C4', beats: 1 }, { note: '.', beats: 1 }] }, order: ['a/~', 'a/~'] }] };
 
@@ -114,4 +116,20 @@ test('adopted popout ruler uses its current window, scroll offset and keyboard f
   assert.deepEqual(calls.at(-1), { time: 5, phase: 'cancel' });
   assert.equal(await page.evaluate(() => window.capturedAtEnd), false);
   await page.evaluate(() => window.view.destroy());
+});
+
+test('step fx markers and chain transposes are shown', async t => {
+  const page = await setup(t);
+  await page.evaluate(async () => {
+    window.view.setProject({ bpm: 120, beats: 8, tracks: [{ id: 'lead', groove: { grid: 0.5, weights: [7, 5] }, patterns: { a: [{ note: 'C4', beats: 1, fx: { arp: [0, 4, 7], chance: 0.5 } }, { note: 'D4', beats: 1 }] }, order: ['a', { pattern: 'a', transpose: 5 }] }] });
+    await new Promise(requestAnimationFrame);
+  });
+  const rows = page.locator('.sv-step');
+  assert.match(await rows.nth(0).textContent(), /C4 → C4 ✦/);
+  assert.match(await rows.nth(0).getAttribute('title'), /fx ARP 0 4 7 · CHA 50%/);
+  assert.equal(await rows.nth(1).getAttribute('title'), '/tracks/0/patterns/a/1 · click to reveal JSON');
+  assert.equal(await page.locator('.sv-detail-title').textContent(), 'lead / a');
+  await page.locator('button[title="Next pattern occurrence"]').click();
+  assert.equal(await page.locator('.sv-detail-title').textContent(), 'lead / a +5');
+  assert.match(await rows.nth(0).textContent(), /C4 → F4 ✦/);
 });

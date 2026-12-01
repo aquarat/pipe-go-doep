@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +133,22 @@ func TestNativeLiveAssets(t *testing.T) {
 		}
 		if name == "synth.wasm" && w.Header().Get("Content-Type") != "application/wasm" {
 			t.Fatal("incorrect WASM content type")
+		}
+	}
+}
+
+func TestNativeRenderOptions(t *testing.T) {
+	h := Handler(t.TempDir())
+	// beats 0.1 at 120 BPM and 8 kHz = 400 frames; a 0.05-beat range is 200.
+	options := url.QueryEscape(`{"start_beat":0.05,"repeats":3}`)
+	w := request(h, "POST", "/api/render?options="+options, testJSON, "http://127.0.0.1:8080")
+	if w.Code != 200 || w.Body.Len() != 44+600*4 {
+		t.Fatalf("ranged render: %d %d %s", w.Code, w.Body.Len(), w.Body.String()[:min(80, w.Body.Len())])
+	}
+	for _, bad := range []string{`{"mute":["x"]}`, `{"start_beat":1}`, `{"bogus":1}`, `{"repeats":257}`} {
+		w := request(h, "POST", "/api/render?options="+url.QueryEscape(bad), testJSON, "http://127.0.0.1:8080")
+		if w.Code != 400 {
+			t.Fatalf("%s: %d", bad, w.Code)
 		}
 	}
 }

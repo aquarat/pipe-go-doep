@@ -132,6 +132,8 @@ func Handler(examples string) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
 	})
+	// maxRenderSeconds bounds a render with options, as in the WASM bridge.
+	const maxRenderSeconds = 300
 	for _, action := range []string{"validate", "render"} {
 		mux.HandleFunc("POST /api/"+action, func(w http.ResponseWriter, r *http.Request) {
 			select {
@@ -162,10 +164,29 @@ func Handler(examples string) http.Handler {
 				_, _ = io.WriteString(w, `{"valid":true}`)
 				return
 			}
+			// Render options ride in the query string (see engine.RenderOptions).
+			var options engine.RenderOptions
+			if raw := r.URL.Query().Get("options"); raw != "" {
+				dec := json.NewDecoder(strings.NewReader(raw))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&options); err != nil {
+					http.Error(w, "render options: "+err.Error(), 400)
+					return
+				}
+				frames, err := options.Frames(d)
+				if err != nil {
+					http.Error(w, err.Error(), 400)
+					return
+				}
+				if frames > maxRenderSeconds*int64(d.SampleRate) {
+					http.Error(w, fmt.Sprintf("workbench limit: %d seconds of rendered audio; use fewer repeats or the CLI", maxRenderSeconds), 400)
+					return
+				}
+			}
 			ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 			defer cancel()
 			var wav bytes.Buffer
-			stats, err := engine.Render(ctx, d, &wav)
+			stats, err := engine.RenderWithOptions(ctx, d, &wav, options)
 			if err != nil {
 				http.Error(w, err.Error(), 400)
 				return

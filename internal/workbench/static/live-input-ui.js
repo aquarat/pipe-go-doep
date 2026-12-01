@@ -6,13 +6,16 @@ import {
 // Keys play notes unless the user is typing text. Checkboxes, buttons and
 // selects (including this strip's own) do not block them.
 const TEXT_INPUTS = new Set(['text', 'search', 'number', 'email', 'url', 'tel', 'password', 'date', 'time', 'datetime-local', 'month', 'week']);
+// Elements inside [data-keyboard-owner] (the score editor's grid) use the
+// keys themselves.
 const editable = target => !!target && (target.isContentEditable || target.tagName === 'TEXTAREA' ||
-  (target.tagName === 'INPUT' && TEXT_INPUTS.has((target.type || 'text').toLowerCase())));
+  (target.tagName === 'INPUT' && TEXT_INPUTS.has((target.type || 'text').toLowerCase())) || !!target.closest?.('[data-keyboard-owner]'));
 
 // The live input strip: a MIDI device or the computer keyboard plays one score
 // track through the live engine, and takes can be recorded. The transport owns
 // the audio; this component owns the keyboard state.
-export function createLiveInputUI(root, { transport, available, onWriteTake, onDownload, onError, onStatus }) {
+// onControlChange receives MIDI CC events ({type:'cc', channel, cc, value}) for MIDI mapping.
+export function createLiveInputUI(root, { transport, available, onWriteTake, onDownload, onError, onStatus, onControlChange = () => {} }) {
   const find = name => root.querySelector(`#${name}`);
   const enabled = find('input-enabled'), track = find('input-track'), midiButton = find('input-midi');
   const keysBox = find('input-keys'), octaveOut = find('input-octave'), noteOut = find('input-note');
@@ -20,6 +23,7 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
   const recordState = find('record-state'), write = find('take-write'), download = find('take-midi');
   const discard = find('take-discard');
   let project = null, octave = 4, velocity = .8, access = null, keysDown = new Map();
+  let previewing = null; // {note, previous track, timer} while the score editor previews a note
   let recording = null, take = null, voiceState = { active: false, note: 60, velocity: 0, retrigger: false };
   const removers = [], windows = new Set();
   const listen = (target, type, fn, options) => { target.addEventListener(type, fn, options); removers.push(() => target.removeEventListener(type, fn, options)); };
@@ -44,7 +48,7 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
   }
   function setEnabled(on) {
     enabled.checked = on;
-    if (!on) { voice.panic(); keysDown.clear(); if (recording) finishRecording(); }
+    if (!on) { endPreview(); voice.panic(); keysDown.clear(); if (recording) finishRecording(); }
     transport.setInput({ enabled: on, ...bufferSetting() });
     send(); showRecord();
   }
@@ -128,7 +132,8 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
           // Restarts monitor mode after an error; MIDI is not a user gesture,
           // so a suspended context may still need a click or key.
           if (message?.type === 'on' && enabled.checked) transport.wake();
-          voice.handle(message);
+          if (message?.type === 'cc') onControlChange(message);
+          else { if (message?.type === 'on') endPreview(); voice.handle(message); }
         };
         const names = inputs.filter(i => i.state !== 'disconnected').map(i => i.name || 'MIDI input');
         midiButton.textContent = names.length ? `MIDI: ${names.length === 1 ? names[0] : `${names.length} devices`}` : 'MIDI: no devices';
@@ -170,8 +175,15 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
       if (note > 127) return;
       keysDown.set(event.code, note);
       transport.wake();
-      voice.noteOn(note, velocity);
+      endPreview(); voice.noteOn(note, velocity);
     }
+  }
+  function endPreview() {
+    if (!previewing) return;
+    const { note, previous, timer } = previewing;
+    previewing = null; clearTimeout(timer);
+    voice.noteOff(note);
+    if (track.value !== previous) { track.value = previous; send(); }
   }
   function releaseKeys() { for (const note of keysDown.values()) voice.noteOff(note); keysDown.clear(); }
   // Keys go to whichever window holds the strip (the monitor pane can pop out).
@@ -182,7 +194,7 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
   }
 
   listen(enabled, 'change', () => setEnabled(enabled.checked));
-  listen(track, 'change', () => { if (recording) finishRecording(); voice.panic(); keysDown.clear(); send(); });
+  listen(track, 'change', () => { if (previewing) { clearTimeout(previewing.timer); previewing = null; } if (recording) finishRecording(); voice.panic(); keysDown.clear(); send(); });
   listen(keysBox, 'change', () => { if (!keysBox.checked) releaseKeys(); });
   listen(buffer, 'change', () => transport.setInput({ enabled: enabled.checked, ...bufferSetting() }));
   listen(midiButton, 'click', () => { void connectMIDI(); });
@@ -201,6 +213,7 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
     setProject(next) {
       const changed = project?.id !== next?.id;
       project = next;
+      if (changed && previewing) { clearTimeout(previewing.timer); previewing = null; }
       if (changed) { take = null; if (recording) { clearInterval(recording.timer); recording = null; } voice.panic(); }
       refreshTracks(); showRecord();
     },
@@ -210,6 +223,19 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
     // After the monitor pane moves to another window.
     refresh() { bindWindow(root.ownerDocument.defaultView); },
     takeWritten() { take = null; showRecord(); },
+    // A short note from the score editor on the edited track, when Play live
+    // is on and nothing is being played: it borrows the voice (and the track)
+    // for 180 ms, then hands both back. A key or MIDI note ends it at once.
+    preview(trackID, note, vel) {
+      const busy = !previewing && (voiceState.active || keysDown.size || voice.state.held.length);
+      if (!enabled.checked || recording || busy || !Array.from(track.options).some(o => o.value === trackID)) return false;
+      const previous = previewing ? previewing.previous : track.value;
+      endPreview();
+      track.value = trackID;
+      transport.wake(); voice.noteOn(note, vel);
+      previewing = { note, previous, timer: setTimeout(endPreview, 180) };
+      return true;
+    },
     destroy() { if (recording) clearInterval(recording.timer); voice.panic(); removers.splice(0).forEach(remove => remove()); if (access) for (const input of access.inputs.values()) input.onmidimessage = null; },
   };
 }

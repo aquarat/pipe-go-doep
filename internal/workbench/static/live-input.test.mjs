@@ -15,7 +15,10 @@ test('parses the MIDI messages the workbench uses', () => {
   assert.equal(parseMIDIMessage([0xe0, 0, 64]).semitones, 0);
   assert.equal(parseMIDIMessage([0xe0, 127, 127]).semitones, 8191 / 8192 * 2);
   assert.equal(parseMIDIMessage([0xe0, 0, 0]).semitones, -2);
-  for (const ignored of [[0xf8], [0xfe], [0xb0, 1, 3], [0xc0, 5], []]) assert.equal(parseMIDIMessage(ignored), null);
+  // Other CCs are generic events for MIDI mapping; channel mode messages are not.
+  assert.deepEqual(parseMIDIMessage([0xb3, 74, 100]), { type: 'cc', channel: 3, cc: 74, value: 100 });
+  assert.deepEqual(parseMIDIMessage([0xb0, 1, 3]), { type: 'cc', channel: 0, cc: 1, value: 3 });
+  for (const ignored of [[0xf8], [0xfe], [0xb0, 121, 0], [0xb0, 127, 0], [0xc0, 5], []]) assert.equal(parseMIDIMessage(ignored), null);
 });
 
 test('mono voice: last-note priority, retrigger on return, sustain pedal, bend', () => {
@@ -131,7 +134,7 @@ test('writes a format 0 MIDI file', () => {
 
 test('playable tracks and applying a take', () => {
   const project = {
-    beats: 8, tracks: [{ id: 'lead', patterns: { a: [{ note: 'C4', beats: 1 }] }, order: ['a', 'a'], transpose: 0 }, { id: 'unused', patterns: { a: [] }, order: ['a'] }],
+    beats: 8, tracks: [{ id: 'lead', patterns: { a: [{ note: 'C4', beats: 1 }] }, order: ['a', { pattern: 'a', transpose: 5 }], transpose: 0 }, { id: 'unused', patterns: { a: [] }, order: ['a'] }],
     nodes: [{ id: 'seq', type: 'sequence', track: 'lead' }, { id: 'osc', type: 'sine' }],
   };
   assert.deepEqual(playableTracks(project), ['lead']);
@@ -140,12 +143,12 @@ test('playable tracks and applying a take', () => {
   const steps = [{ note: 'D4', beats: 9, velocity: 1, gate: 1 }];
   const { project: next, pattern, previousOrder } = applyTake(project, 'lead', steps, 9);
   assert.equal(pattern, 'take_2');
-  assert.deepEqual(previousOrder, ['a', 'a']);
+  assert.deepEqual(previousOrder, ['a', { pattern: 'a', transpose: 5 }]);
   assert.deepEqual(next.tracks[0].order, ['take_2']);
   assert.deepEqual(next.tracks[0].patterns.a, [{ note: 'C4', beats: 1 }]);
   assert.equal(next.beats, 12);
   assert.equal(project.beats, 8, 'original untouched');
-  assert.deepEqual(project.tracks[0].order, ['a', 'a']);
+  assert.deepEqual(project.tracks[0].order, ['a', { pattern: 'a', transpose: 5 }]);
   assert.throws(() => applyTake(project, 'lead', [], 0), /no notes/);
   assert.throws(() => applyTake(project, 'nope', steps, 1), /not in the project/);
 });

@@ -95,11 +95,14 @@ function startWorker() {
   return promise;
 }
 
-export async function synthRequest(action, project) {
+// options: engine RenderOptions for a render ({mute, start_beat, end_beat,
+// repeats}); omitted or empty renders the whole score.
+export async function synthRequest(action, project, options) {
   if (action !== 'validate' && action !== 'render') return textResponse('Unknown synth action', 400);
+  const extra = action === 'render' && options && Object.keys(options).length ? JSON.stringify(options) : undefined;
   const renderer = await runtime();
   if (renderer === 'server') {
-    return fetch(`/api/${action}`, {
+    return fetch(`/api/${action}${extra ? '?options=' + encodeURIComponent(extra) : ''}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(project),
     });
   }
@@ -119,7 +122,7 @@ export async function synthRequest(action, project) {
       const timer = setTimeout(() => stopWorker(new Error('Browser render timed out; retry to restart')), OPERATION_TIMEOUT_MS);
       pending = { id, resolve, reject, timer };
       try {
-        worker.postMessage({ type: 'request', id, action, json });
+        worker.postMessage({ type: 'request', id, action, json, options: extra });
       } catch (error) {
         stopWorker(error);
       }

@@ -17,7 +17,7 @@ func effectsScore() *score.Document {
 	d.Beats, d.TailSeconds = 20, 2
 	d.Tracks = []score.Track{{ID: "melody", Patterns: map[string][]score.Step{"a": {
 		{Note: "A3", Beats: .125}, {Note: "C4", Beats: .25}, {Note: ".", Beats: .125}, {Note: "G3", Beats: .5},
-	}}, Order: []string{"a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a"}}}
+	}}, Order: score.Order("a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a")}}
 	d.Nodes = []score.Node{
 		{ID: "seq", Type: "sequence", Track: "melody"},
 		{ID: "osc", Type: "pulse", Params: map[string]float64{"duty": .3}},

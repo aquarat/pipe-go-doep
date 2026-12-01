@@ -10,6 +10,7 @@ export const BEND_RANGE = 2;
 
 // One MIDI message (Uint8Array or array of bytes) as an event, or null when
 // it is not one the workbench uses. Note-on with velocity 0 is a note-off.
+// CC 64 is sustain and CC 120/123 panic; other CCs below 120 are `cc` events.
 export function parseMIDIMessage(data) {
   if (!data || data.length < 1) return null;
   const status = data[0], kind = status & 0xf0, channel = status & 0x0f;
@@ -18,6 +19,8 @@ export function parseMIDIMessage(data) {
   if (kind === 0x80 || kind === 0x90) return { type: 'off', channel, note: a };
   if (kind === 0xb0 && a === 64) return { type: 'sustain', channel, on: b >= 64 };
   if (kind === 0xb0 && (a === 120 || a === 123)) return { type: 'panic', channel };
+  // Other control changes (not channel mode messages 120-127) are for MIDI mapping.
+  if (kind === 0xb0 && a < 120) return { type: 'cc', channel, cc: a, value: b };
   if (kind === 0xe0) return { type: 'bend', channel, semitones: ((b << 7 | a) - 8192) / 8192 * BEND_RANGE };
   return null;
 }
@@ -181,7 +184,9 @@ export function playableTracks(project) {
 
 // A copy of project with steps as a new pattern that becomes the track's
 // whole order. Earlier patterns stay in the track. Beats grow to fit the take,
-// rounded up to a bar of four. Returns {project, pattern, previousOrder}.
+// rounded up to a bar of four. Returns {project, pattern, previousOrder};
+// previousOrder keeps the entries as they were (plain names or chain objects,
+// see score-model.js) and the new order is a plain name.
 export function applyTake(project, trackID, steps, beats) {
   if (!steps.length) throw new Error('The take has no notes');
   const next = structuredClone(project);

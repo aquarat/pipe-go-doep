@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 
 // Expose private pure helpers only inside this test module. Production API stays
 // exactly createScoreView; no DOM package or browser globals needed here.
-const source = await readFile(new URL('./score-view.js', import.meta.url), 'utf8');
+// The data: URL cannot resolve relative imports, so point them at real files.
+const source = (await readFile(new URL('./score-view.js', import.meta.url), 'utf8')).replace("from './score-model.js'", `from '${new URL('./score-model.js', import.meta.url)}'`);
 const { buildTimeline, playbackPosition, midiPitch } = await import(`data:text/javascript;base64,${Buffer.from(`${source}\nexport { buildTimeline, playbackPosition, midiPitch };`).toString('base64')}`);
 const score = (track, fields = {}) => ({ bpm: 120, beats: 8, sample_rate: 48000, tracks: [track], ...fields });
 
@@ -92,4 +93,17 @@ test('expansion is bounded even when incomplete input exceeds parser limits', ()
   const model = buildTimeline(score({ patterns: { p: Array.from({ length: 100 }, () => ({ note: 'C4', beats: 0.01 })) }, order: Array(10000).fill('p') }));
   assert.equal(model.truncated, true);
   assert.equal(model.tracks[0].steps.length, 262144);
+});
+
+test('chain transposes, fx markers and grooves reach the timeline', () => {
+  const model = buildTimeline(score({ id: 'lead', transpose: 0, groove: { grid: 0.5, weights: [2, 1] }, patterns: { a: [{ note: 'C4', beats: 0.5, fx: { arp: [0, 7] } }, { note: '.', beats: 0.5, fx: { retrigger: 2 } }] }, order: ['a', { pattern: 'a', transpose: 5 }, 7] }));
+  const track = model.tracks[0];
+  assert.deepEqual(track.occurrences.map(item => [item.name, item.transpose, item.label]), [['a', 0, 'a'], ['a', 5, 'a +5'], ['(invalid pattern)', 0, '?']]);
+  assert.equal(track.steps[2].midi, 65);
+  assert.equal(track.steps[0].fx, 'ARP 0 7');
+  assert.equal(track.steps[1].fx, '', 'fx on rests is ignored');
+  // Swing 2:1: the off-beat starts two thirds into the beat (48 kHz, 120 BPM).
+  assert.equal(track.steps[1].startSample, 16000);
+  assert.equal(playbackPosition(model, track, 15999 / 48000).step.index, 0);
+  assert.equal(playbackPosition(model, track, 16000 / 48000).step.index, 1);
 });

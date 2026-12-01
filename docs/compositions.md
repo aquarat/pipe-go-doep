@@ -1,11 +1,12 @@
-# Two original demo compositions
+# Original demo compositions
 
-Both JSON files are standalone version-1 scores: no samples, plugins, network access, or runtime generators are required. They share a newly written motif, not a quotation from Samurai Shodown or another game. The influence is the economical phrasing and bright timbral contrast of Japanese arcade/handheld music.
+The first two JSON files are standalone version-1 scores: no samples, plugins, network access, or runtime generators are required. They share a newly written motif, not a quotation from Samurai Shodown or another game. The influence is the economical phrasing and bright timbral contrast of Japanese arcade/handheld music.
 
 | Score | Tempo | Form | Music + tail |
 | --- | --- | --- | --- |
 | `examples/lantern-duel.json` | 160 BPM | 24 four-beat bars | 36 + 2 seconds |
 | `examples/neon-dojo.json` | 132 BPM | 22 four-beat bars | 40 + 4 seconds |
+| `examples/tidepool-chains.json` | 112 BPM | 9 four-beat bars | 19.3 + 2.5 seconds |
 
 Both render at 44.1 kHz with explicit stereo outputs and conservative mix levels. Each track lists its complete pattern order; nothing loops implicitly. Every pattern is one four-beat bar. Fixed seeds make the LFSR percussion reproducible.
 
@@ -46,6 +47,30 @@ This is a four-source educational arrangement rather than a cycle-accurate conso
 The slower tempo allows the same contour to feel weightier. A filtered saw replaces the second pulse; the quantized bass gains mild drive before its amplitude envelope and a separate sine sub-bass. A quiet triangle fifth layer enters at B. Stereo eighth-note and dotted-eighth delays (about 227 and 341 ms) blur the melodic bus while percussion stays direct.
 
 `filter_lfo` is a 0.275 Hz sine controlling the lead low-pass cutoff from approximately 1.9 to 4.5 kHz. Three bounded-gain VCAs scale its depth; `filter_center` supplies the 3.2 kHz center. This patch has six audible generators plus that control oscillator, deliberately exceeding the classic score's restriction. Stereo placement is wider, with centered bass and sub. The final notes end before the score boundary, and four further seconds let the low-feedback delay and releases decay naturally.
+
+## Tidepool Chains
+
+A short showcase of step effects, chains and grooves (see
+[score-format.md](score-format.md#step-effects)) in F major over
+**F–Dm–Bb–C**, twice, ending on F. Four voices, a pulse lead, a 12.5% pulse
+arpeggio, a triangle bass and a noise hat, feed a stereo mixer and a light
+dotted/straight-eighth echo.
+
+- **Chains:** the arp track has only `maj` and `min` one-bar patterns written on
+  C; order entries such as `{"pattern": "maj", "transpose": 5}` move them to F,
+  Dm (`min` +2), Bb (−2) and C. The bass reuses one `root` bar the same way.
+- **Arp:** each arp eighth note cycles `[0, 4, 7, 12]` (or minor `[0, 3, 7, 12]`)
+  every 32nd note; the final chord spreads over six notes.
+- **Slide and vibrato:** the lead glides into leaps and the final F and sways on
+  long notes; the bass slides up to its octave.
+- **Retrigger, cut, chance:** hats are cut short, roll twice on beat 2's off-beat,
+  and end each bar with a three-hit fill that plays on about half the bars;
+  some off-beat hats are dropped by chance. Fixed `seed` keeps the choices stable.
+- **Every:** the bass's last pickup note plays only on every second pass of its bar.
+- **Groove:** arp, bass and hat share `{"grid": 0.5, "weights": [7, 5]}`, a light
+  eighth-note swing; the lead stays straight and every beat still lines up.
+
+The authoring render peaked at 0.265 with RMS 0.067 and no clipped samples.
 
 ## Reading and tweaking the patches
 

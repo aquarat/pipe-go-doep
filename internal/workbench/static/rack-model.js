@@ -16,6 +16,10 @@ export const MODULES = {
   delay: { inputs: { in: 0, time: 0.25, feedback: 0.3, mix: 0.25 }, family: 'effect', title: 'Fractional delay' },
   drive: { inputs: { in: 0, amount: 2 }, family: 'effect', title: 'Saturation drive' },
   bitcrush: { inputs: { in: 0, bits: 8, rate: 8000 }, family: 'effect', title: 'Bit depth / sample hold' },
+  // Table rows live in node.rows (edited in the JSON pane); length 0 = all rows.
+  table: { inputs: { freq: 440, trigger: 0 }, outputs: ['freq', 'ratio', 'level'], params: { step: 0.05, step_beats: 0, loop: 0, length: 0 }, family: 'control', title: 'Table · row transpose / level steps' },
+  lfo: { inputs: { rate: 1, trigger: 0, depth: 1, offset: 0 }, params: { shape: 0, sync_beats: 0, mode: 0 }, family: 'control', title: 'LFO · sine tri saw square random drunk' },
+  ahd: { inputs: { trigger: 0 }, params: { attack: 0.005, hold: 0, decay: 0.2, curve: 0 }, family: 'envelope', title: 'AHD envelope · one-shot' },
 };
 
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -36,12 +40,23 @@ export function parameterSpec(type, name, sampleRate = 48000) {
   if (!own(defaults, name)) return null;
   let min = 0, max = 1, step = 0.01, log = false, integer = false;
   switch (name) {
-    case 'value': case 'in': case 'a': case 'b': case 'c': case 'd':
+    case 'value': case 'in': case 'a': case 'b': case 'c': case 'd': case 'depth': case 'offset':
       min = -1000000; max = 1000000; break;
     case 'freq': case 'rate': case 'cutoff':
       min = name === 'cutoff' ? 1 : 0;
       max = type === 'noise' || name === 'rate' ? sampleRate : 0.45 * sampleRate;
+      if (type === 'table') max = 1000000;
+      if (type === 'lfo') { max = 1000; step = 0.01; log = true; break; }
       step = 1; log = true; break;
+    case 'step': min = 0.001; max = 10; step = 0.001; log = true; break;
+    case 'step_beats': max = 64; step = 0.0625; break;
+    case 'sync_beats': max = 1024; step = 0.0625; log = true; break;
+    case 'loop': min = -1; max = 15; integer = true; step = 1; break;
+    case 'length': max = 16; integer = true; step = 1; break;
+    case 'shape': max = 6; integer = true; step = 1; break;
+    case 'mode': max = 2; integer = true; step = 1; break;
+    case 'curve': integer = true; step = 1; break;
+    case 'hold': max = 60; step = 0.001; log = true; break;
     case 'duty': min = 0.01; max = 0.99; step = 0.001; break;
     case 'bits': min = 1; max = 16; integer = type === 'wavetable'; step = integer ? 1 : 0.1; break;
     case 'short': integer = true; step = 1; break;
@@ -174,4 +189,321 @@ export function reconnectProject(project, change) {
   }
   validateRoutes(candidate);
   return candidate;
+}
+
+// ---------------------------------------------------------------------------
+// Patching aids: signal classes, cable trims, adding modules with automatic
+// routing, macros and MIDI CC maps. Every edit returns an independent
+// candidate (or throws) and never mutates the supplied project.
+
+const CONTROL_TYPES = new Set(['sequence', 'constant', 'adsr', 'ahd', 'lfo', 'table']);
+const AUDIO_INPUTS = ['in', 'a', 'b', 'c', 'd'], GATE_PORTS = ['gate', 'trigger', 'reset'];
+const PITCH_OUTPUTS = { sequence: 'freq', table: 'freq' };
+const MIXER_INPUTS = ['a', 'b', 'c', 'd'];
+export const MAX_NODES = 128, MAX_CONNECTIONS = 1024, MAX_TRIM = 1e6, MAX_MIDI_MAPPINGS = 128;
+
+/** One of audio, pitch, gate or mod for a module jack. */
+export function portSignal(type, port, direction) {
+  if (direction === 'input') {
+    if (port === 'freq') return 'pitch';
+    if (GATE_PORTS.includes(port)) return 'gate';
+    return AUDIO_INPUTS.includes(port) ? 'audio' : 'mod';
+  }
+  if (PITCH_OUTPUTS[type] === port) return 'pitch';
+  if (type === 'sequence' && GATE_PORTS.includes(port)) return 'gate';
+  return CONTROL_TYPES.has(type) ? 'mod' : 'audio';
+}
+
+/** A cable's class: what the destination does with what the source makes. */
+export function cableSignal(fromType, fromPort, toType, toPort) {
+  if (GATE_PORTS.includes(toPort)) return 'gate';
+  const source = portSignal(fromType, fromPort, 'output');
+  if (toPort === 'freq' || source === 'pitch') return 'pitch';
+  if (AUDIO_INPUTS.includes(toPort)) return source === 'audio' ? 'audio' : 'mod';
+  return 'mod';
+}
+
+const finiteIn = (value, limit) => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limit;
+const nodeList = project => Array.isArray(project.nodes) ? project.nodes : [];
+const connectionList = project => Array.isArray(project.connections) ? project.connections : [];
+
+/** {scale, offset, trimmed}; absent fields are the defaults 1 and 0. */
+export function connectionTrim(connection) {
+  const c = object(connection) ? connection : {};
+  const scale = finiteIn(c.scale, MAX_TRIM) ? c.scale : 1, offset = finiteIn(c.offset, MAX_TRIM) ? c.offset : 0;
+  return { scale, offset, trimmed: scale !== 1 || offset !== 0 };
+}
+
+/** Short trim text such as "×100 +440"; empty when untrimmed. */
+export function trimText(trim) {
+  if (!trim?.trimmed) return '';
+  const n = v => String(Number(v.toPrecision(4)));
+  return [trim.scale !== 1 ? `×${n(trim.scale)}` : '', trim.offset !== 0 ? `${trim.offset > 0 ? '+' : '−'}${n(Math.abs(trim.offset))}` : ''].filter(Boolean).join(' ');
+}
+
+function applyTrim(connection, { scale = 1, offset = 0 } = {}) {
+  for (const [key, value, fallback] of [['scale', scale, 1], ['offset', offset, 0]]) {
+    if (!finiteIn(value, MAX_TRIM)) throw Error(`${key} must be a finite number in -1e6..1e6.`);
+    if (value === fallback) delete connection[key]; else connection[key] = value;
+  }
+}
+
+/** Set (or with defaults, remove) one connection's scale/offset. */
+export function setConnectionTrim(project, index, trim) {
+  requireProject(project);
+  const candidate = structuredClone(project);
+  if (!Number.isInteger(index) || index < 0 || !object(connectionList(candidate)[index])) throw Error('The selected connection no longer exists.');
+  applyTrim(candidate.connections[index], trim);
+  return candidate;
+}
+
+export function addConnection(project, from, to, trim) {
+  requireProject(project);
+  const candidate = structuredClone(project);
+  candidate.connections = connectionList(candidate);
+  if (candidate.connections.length >= MAX_CONNECTIONS) throw Error(`A project has at most ${MAX_CONNECTIONS} connections.`);
+  const connection = { from, to };
+  if (trim) applyTrim(connection, trim);
+  candidate.connections.push(connection);
+  validateRoutes(candidate);
+  return candidate;
+}
+
+export function removeConnection(project, index) {
+  requireProject(project);
+  const candidate = structuredClone(project);
+  if (!Number.isInteger(index) || index < 0 || index >= connectionList(candidate).length) throw Error('The selected connection no longer exists.');
+  candidate.connections.splice(index, 1);
+  return candidate;
+}
+
+/** Module types the rack can add (a sequence needs a track, so it is not offered). */
+export const addableTypes = () => Object.keys(MODULES).filter(type => type !== 'sequence');
+
+function freshID(project, base) {
+  const ids = new Set(nodeList(project).map(n => object(n) ? n.id : ''));
+  for (let n = 1; ; n++) if (!ids.has(`${base}_${n}`)) return `${base}_${n}`;
+}
+const occupiedInputs = project => new Set(connectionList(project).map(c => object(c) ? c.to : ''));
+// Audio sources whose output feeds nothing yet (no cable and not the stereo output).
+function freeAudioSources(project, skip) {
+  const used = new Set([...connectionList(project).map(c => object(c) ? c.from : ''), object(project.output) ? project.output.left : '', object(project.output) ? project.output.right : '']);
+  return nodeList(project).filter(n => object(n) && n.id !== skip && MODULES[n.type]?.family === 'oscillator' && !CONTROL_TYPES.has(n.type) && !used.has(`${n.id}.out`));
+}
+
+/**
+ * Default cables for the node at nodeIndex, Reason-style but never replacing a
+ * cable: the track's sequence feeds pitched freq, gate and trigger inputs; an
+ * audio input takes the last unpatched oscillator; an audio output goes to the
+ * first free mixer input. `track` picks the sequence (default: the first one).
+ */
+export function proposeAutoRoutes(project, nodeIndex, { track = '' } = {}) {
+  requireProject(project);
+  const nodes = nodeList(project), node = nodes[nodeIndex], spec = object(node) ? moduleSpec(node.type) : null;
+  if (!spec || node.type === 'sequence') return [];
+  const sequences = nodes.filter(n => object(n) && n.type === 'sequence');
+  const seq = sequences.find(n => track && n.track === track) || sequences[0];
+  const occupied = occupiedInputs(project), routes = [];
+  const want = (from, to) => { if (!occupied.has(to)) { occupied.add(to); routes.push({ from, to }); } };
+  const pitched = (spec.family === 'oscillator' && node.type !== 'noise') || node.type === 'table';
+  for (const port of Object.keys(spec.inputs)) {
+    const to = `${node.id}.${port}`;
+    if (seq && port === 'freq' && pitched) want(`${seq.id}.freq`, to);
+    else if (seq && port === 'gate') want(`${seq.id}.gate`, to);
+    else if (seq && port === 'trigger' && node.type !== 'lfo') want(`${seq.id}.trigger`, to);
+    else if (port === 'in') { const source = freeAudioSources(project, node.id).at(-1); if (source) want(`${source.id}.out`, to); }
+  }
+  const outputs = spec.outputs || ['out'];
+  if (outputs.includes('out') && portSignal(node.type, 'out', 'output') === 'audio' && node.type !== 'mixer') {
+    const mixer = nodes.find(n => object(n) && n.type === 'mixer' && n.id !== node.id && MIXER_INPUTS.some(p => !occupied.has(`${n.id}.${p}`)));
+    if (mixer) want(`${node.id}.out`, `${mixer.id}.${MIXER_INPUTS.find(p => !occupied.has(`${mixer.id}.${p}`))}`);
+  }
+  // Keep only routes that are valid in order (ports exist, no cycle).
+  const kept = [];
+  let candidate = project;
+  for (const route of routes) {
+    try { candidate = addConnection(candidate, route.from, route.to); kept.push(route); } catch { /* skipped */ }
+  }
+  return kept;
+}
+
+/** Add a module with materialized defaults; with autoRoute, also its default cables. */
+export function addModule(project, type, { autoRoute = true, track = '' } = {}) {
+  requireProject(project);
+  const spec = moduleSpec(type);
+  if (!spec || type === 'sequence') throw Error('Choose a module type to add.');
+  if (nodeList(project).length >= MAX_NODES) throw Error(`A project has at most ${MAX_NODES} modules.`);
+  let candidate = structuredClone(project);
+  candidate.nodes = nodeList(candidate);
+  const id = freshID(candidate, type), index = candidate.nodes.length;
+  candidate.nodes.push({ id, type, params: { ...spec.inputs, ...spec.params } });
+  const routes = autoRoute ? proposeAutoRoutes(candidate, index, { track }) : [];
+  for (const route of routes) candidate = addConnection(candidate, route.from, route.to);
+  return { project: candidate, id, index, routes };
+}
+
+/** Remove a module and its cables. Scope probes and MIDI mappings to it stay, dangling. */
+export function removeModule(project, index) {
+  requireProject(project);
+  const node = nodeList(project)[index];
+  if (!object(node)) throw Error('The selected module no longer exists.');
+  const output = object(project.output) ? project.output : {};
+  if ([output.left, output.right].some(ref => typeof ref === 'string' && ref.split('.')[0] === node.id)) {
+    throw Error(`${node.id} feeds the stereo output; route the output elsewhere first.`);
+  }
+  const candidate = structuredClone(project), ends = c => object(c) ? [c.from, c.to].map(ref => typeof ref === 'string' ? ref.split('.')[0] : '') : [];
+  candidate.nodes.splice(index, 1);
+  const before = connectionList(candidate).length;
+  if (Array.isArray(candidate.connections)) candidate.connections = candidate.connections.filter(c => !ends(c).includes(node.id));
+  return { project: candidate, id: node.id, cables: before - connectionList(candidate).length };
+}
+
+/** Macros: constant nodes whose output feeds at least one cable. */
+export function macroNodes(project) {
+  const result = [];
+  nodeList(object(project) ? project : {}).forEach((node, index) => {
+    if (!object(node) || node.type !== 'constant') return;
+    const targets = connectionList(project).filter(c => object(c) && c.from === `${node.id}.out`).map(c => c.to);
+    const value = object(node.params) && typeof node.params.value === 'number' ? node.params.value : 0;
+    if (targets.length) result.push({ index, id: node.id, value, targets });
+  });
+  return result;
+}
+
+/** Knob range for a macro value: 0..1, or the power-of-ten span holding the value. */
+export function macroRange(value) {
+  if (!Number.isFinite(value) || (value >= 0 && value <= 1)) return { min: 0, max: 1 };
+  const span = 10 ** Math.ceil(Math.log10(Math.abs(value) * 1.000001));
+  return value > 0 ? { min: 0, max: Math.min(span, MAX_TRIM) } : { min: Math.max(-span, -MAX_TRIM), max: 0 };
+}
+
+function inputBase(project, ref) {
+  const [id, port] = typeof ref === 'string' ? ref.split('.') : [];
+  const node = nodeList(project).find(n => object(n) && n.id === id), spec = node && moduleSpec(node.type);
+  if (!spec || !own(spec.inputs, port)) throw Error(`Unknown input ${ref}.`);
+  const value = object(node.params) && typeof node.params[port] === 'number' ? node.params[port] : spec.inputs[port];
+  return { node, port, value, spec: parameterSpec(node.type, port, project.sample_rate) };
+}
+
+/**
+ * Trim that lets a 0..1 macro sweep a useful range of an input. With a fixed
+ * macro value the offset keeps the input at its current base value; without
+ * one, the value is chosen so that adding the macro does not change the sound.
+ */
+export function macroTrim(spec, base, value = null) {
+  const min = spec?.min ?? -MAX_TRIM, max = spec?.max ?? MAX_TRIM;
+  const scale = spec?.log ? 2 * Math.max(base, 1) : Math.min(max - min, 2 * Math.max(Math.abs(base), 1));
+  if (value === null) {
+    const offset = Math.min(Math.max(base - scale / 2, min), Math.max(min, max - scale));
+    return { scale, offset, value: (base - offset) / scale };
+  }
+  return { scale, offset: base - value * scale, value };
+}
+
+/** New constant macro_N patched into a free input, without changing its sound. */
+export function addMacro(project, target) {
+  requireProject(project);
+  if (occupiedInputs(project).has(target)) throw Error(`${target} already has a cable.`);
+  const base = inputBase(project, target), trim = macroTrim(base.spec, base.value);
+  let candidate = structuredClone(project);
+  if (nodeList(candidate).length >= MAX_NODES) throw Error(`A project has at most ${MAX_NODES} modules.`);
+  candidate.nodes = nodeList(candidate);
+  const id = freshID(candidate, 'macro'), index = candidate.nodes.length;
+  candidate.nodes.push({ id, type: 'constant', params: { value: Number(trim.value.toPrecision(12)) } });
+  candidate = addConnection(candidate, `${id}.out`, target, { scale: trim.scale, offset: trim.offset });
+  return { project: candidate, id, index };
+}
+
+/** Patch an existing macro into another free input, keeping that input's sound. */
+export function addMacroTarget(project, macroID, target) {
+  requireProject(project);
+  const macro = macroNodes(project).find(m => m.id === macroID) || nodeList(project).find(n => object(n) && n.id === macroID && n.type === 'constant');
+  if (!macro) throw Error('That macro no longer exists.');
+  const value = typeof macro.value === 'number' ? macro.value : object(macro.params) && typeof macro.params.value === 'number' ? macro.params.value : 0;
+  const base = inputBase(project, target), trim = macroTrim(base.spec, base.value, value);
+  return addConnection(project, `${macroID}.out`, target, { scale: trim.scale, offset: trim.offset });
+}
+
+/** Free (unpatched) inputs of known modules, as node.port references. */
+export function freeInputs(project) {
+  const occupied = occupiedInputs(project), result = [];
+  for (const node of nodeList(project)) {
+    const spec = object(node) && moduleSpec(node.type);
+    if (spec) for (const port of Object.keys(spec.inputs)) if (!occupied.has(`${node.id}.${port}`)) result.push(`${node.id}.${port}`);
+  }
+  return result;
+}
+
+// MIDI CC maps (_ui.midi_map) ---------------------------------------------------
+
+const validMapping = m => object(m) && Number.isInteger(m.cc) && m.cc >= 0 && m.cc <= 127 &&
+  (m.channel === undefined || (Number.isInteger(m.channel) && m.channel >= 0 && m.channel <= 15)) &&
+  typeof m.node === 'string' && identifier.test(m.node) && typeof m.param === 'string' && identifier.test(m.param) &&
+  finiteIn(m.min, 1e9) && finiteIn(m.max, 1e9);
+
+/** Well-formed mappings with their index in _ui.midi_map. */
+export function midiMappings(project) {
+  const map = object(project) && object(project._ui) && Array.isArray(project._ui.midi_map) ? project._ui.midi_map : [];
+  return map.map((m, index) => ({ ...m, index })).filter(validMapping);
+}
+
+/** Mappings a CC event drives: same CC, and the same channel unless the mapping takes any. */
+export const matchMappings = (project, { cc, channel }) => midiMappings(project).filter(m => m.cc === cc && (m.channel === undefined || m.channel === channel));
+
+/** Default CC range for a control: a macro's knob range, two octaves around a log value, else the control's range. */
+export function defaultMappingRange(type, name, value, sampleRate = 48000) {
+  if (type === 'constant' && name === 'value') return macroRange(value);
+  const spec = parameterSpec(type, name, sampleRate);
+  if (!spec) return { min: 0, max: 1 };
+  if (spec.log) return value > 0 ? { min: Math.max(spec.min, value / 4), max: Math.min(spec.max, value * 4) } : { min: spec.min, max: spec.max };
+  return spec.max - spec.min <= 1000 ? { min: spec.min, max: spec.max } : { min: -1, max: 1 };
+}
+
+/** CC 0..127 → min..max (geometric for log controls with a positive range), quantized and clamped to the control. */
+export function ccToValue(mapping, cc, spec) {
+  const t = Math.min(127, Math.max(0, cc)) / 127, { min, max } = mapping;
+  let value = spec?.log && min > 0 && max > 0 ? min * (max / min) ** t : min + (max - min) * t;
+  value = Number(value.toPrecision(6));
+  if (spec) {
+    if (spec.integer) value = Math.round(value);
+    value = Math.min(spec.max, Math.max(spec.min, value));
+  }
+  return value;
+}
+
+function editMap(project, edit) {
+  requireProject(project);
+  const candidate = structuredClone(project);
+  if (candidate._ui != null && !object(candidate._ui)) throw Error('_ui must be an object.');
+  candidate._ui ??= {};
+  const map = Array.isArray(candidate._ui.midi_map) ? candidate._ui.midi_map : [];
+  const next = edit(map);
+  if (next.length > MAX_MIDI_MAPPINGS) throw Error(`At most ${MAX_MIDI_MAPPINGS} MIDI mappings.`);
+  if (next.length) candidate._ui.midi_map = next; else delete candidate._ui.midi_map;
+  return candidate;
+}
+
+/** Map a CC to node.param. Like the M8, a parameter has one mapping: learning again replaces it. */
+export function learnMapping(project, mapping) {
+  const entry = { cc: mapping?.cc, ...(mapping?.channel !== undefined ? { channel: mapping.channel } : {}), node: mapping?.node, param: mapping?.param, min: mapping?.min, max: mapping?.max };
+  if (!validMapping(entry)) throw Error('A MIDI mapping needs CC 0-127, channel 0-15 or any, a node, a parameter and finite min/max.');
+  return editMap(project, map => [...map.filter(m => !(object(m) && m.node === entry.node && m.param === entry.param)), entry]);
+}
+
+export function removeMapping(project, index) {
+  return editMap(project, map => {
+    if (!Number.isInteger(index) || index < 0 || index >= map.length) throw Error('That MIDI mapping no longer exists.');
+    return map.filter((_, i) => i !== index);
+  });
+}
+
+/** Change a mapping's min, max or channel (channel null = any). */
+export function updateMapping(project, index, change) {
+  return editMap(project, map => {
+    if (!Number.isInteger(index) || !object(map[index])) throw Error('That MIDI mapping no longer exists.');
+    const entry = { ...map[index], ...change };
+    if (entry.channel === null) delete entry.channel;
+    if (!validMapping(entry)) throw Error('MIDI mapping min/max must be finite in -1e9..1e9 and channel 1-16 or any.');
+    return map.map((m, i) => i === index ? entry : m);
+  });
 }

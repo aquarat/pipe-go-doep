@@ -8,11 +8,14 @@ There are no runtime dependencies or external assets.
 const rack = createRackView(root, {
   onStateChange, onReveal, onEditParameter, onRevealParameter, onReconnect, onError,
   onPreviewParameter, onCancelParameter,
+  onEditProject, onLearnParameter, // patching aids and MIDI learn (see below)
   scopeScreen, onProbe, // optional oscilloscope faceplate (see below)
   onPopOutModule, onPopInModule, // optional module windows (see below)
 });
 rack.setProject(project, savedRackState);
 rack.setDetached(new Map([['lead', hostElement], ['$scope', scopeHost]]));
+rack.setMidiLearn({nodeIndex, name}); // or null: show the control armed for MIDI learn
+rack.showParameters([{nodeIndex, name, value}]); // move controls without callbacks (MIDI CCs)
 rack.refreshLayout(); // after expanding a hidden pane, adopting it into a popup, or a module window resize
 rack.destroy();
 ```
@@ -39,7 +42,15 @@ rack.destroy();
 - The output faceplate represents the project's actual `output.left`,
   `output.right` and `output.gain`. Its two physical cables are additional to the
   `connections` array. Omitted output gain displays zero, matching Go decoding.
-- Cable colors identify audio, pitch, gate/trigger, control, left and right.
+- Cable colors identify the signal class (legend above the rack; Okabe-Ito
+  based hues that stay distinct with common colour-vision deficiencies):
+  **audio** (sky blue), **pitch / Hz** (yellow: sequence/table `freq` and
+  anything into a `freq` input), **gate / trigger** (orange: into
+  `gate`/`trigger`/`reset`), **modulation** (pink: envelopes, constants, LFOs,
+  table ratio/level, velocity, and anything into a control input such as
+  `cutoff` or `gain`), and the stereo output's **out L**/**out R**. The class
+  comes from `cableSignal(fromType, fromPort, toType, toPort)` in `rack-model.js`
+  and is on each cable as `data-signal`; jacks use `portSignal`.
   SVG cables join measured jack centers, with hanging curves and subtle shadows.
   A cable's click target stops about 26 px short of each plug, so the jack under
   a cable end stays clickable and draggable.
@@ -69,6 +80,7 @@ State is emitted as partial updates through `onStateChange`:
 | `track` | Track ID to focus; default empty |
 | `query` | Module ID/type text search; default empty |
 | `selected` | `node:INDEX`, `$rack-output` or (with a scope) `$rack-scope`; default empty |
+| `autoRoute` | **Auto-route new modules** checkbox; default `true` |
 | `scrollLeft`, `scrollTop` | Internal horizontal scroll position in CSS pixels; legacy `scrollTop` is ignored |
 
 The caller persists these under the project UUID. The component never mutates
@@ -159,6 +171,61 @@ Commits go through `onProbe({channel, ref})` where `ref` is
 to unplug. The callback returns a boolean or promise (rejections reach
 `onError`). The component never mutates `project`; the coordinator updates
 `_ui.scope` and calls `setProject`. Probe cables are never `onReconnect` changes.
+
+## Patching aids
+
+Reason-inspired helpers. Every edit is built by a pure `rack-model.js` function
+and committed through `onEditProject({project, message})`; the coordinator
+validates it with the engine, shows `message` in the status line, and the
+component never mutates the project.
+
+- **Cable trim.** Select a patch cable: the inspector shows
+  `input = source × scale + offset` with **Scale** and **Offset** fields,
+  **Apply trim**, **Reset** (back to 1 and 0, which are then omitted from the
+  JSON) and **Remove cable**. Trimmed cables carry `data-trimmed="true"` and a
+  midpoint marker (`.rack-cable-trim`, e.g. `×2 −10`); their labels and route
+  lists append the trim. The cable stays selected after an edit.
+- **Add module.** The toolbar's **Module** select (every catalogue type except
+  `sequence`, which needs a track) and **Add module** add `TYPE_N` with all
+  defaults materialized. With **Auto-route new modules** on (the default,
+  persisted as `autoRoute`), `proposeAutoRoutes` adds default cables and the
+  status line lists each one; the new module is selected so its cables stand
+  out. Rules, in order, never replacing a cable (an occupied input is skipped):
+  the focused track's sequence (else the first sequence) feeds a pitched
+  `freq` input (oscillators except noise, and `table`), `gate`, and `trigger`
+  (not an LFO's); an `in` input takes the last oscillator whose `out` feeds
+  nothing; an audio module's `out` goes to the first free mixer input `a..d`.
+  Routes that would form a cycle are dropped. Control modules (envelopes,
+  constants, LFOs, tables) get no output cable.
+- **Module actions.** With a module selected, the inspector offers **Add
+  cable** (one of its outputs to any free input) and **Remove module** (its
+  cables too; refused while it feeds the stereo output; scope probes and MIDI
+  mappings to it are left dangling).
+- **Macros** (a lightweight Combinator). The strip under the legend lists every
+  `constant` node that feeds at least one cable as a big knob
+  (`.rack-macro .rack-macro-knob`, a range input) with its value and targets.
+  The knob range is 0..1, or the power-of-ten span containing the value
+  (`macroRange`). Dragging previews through `onPreviewParameter` (once per
+  frame) and releasing commits through `onEditParameter`, exactly like a dial.
+  **New macro** on a chosen free input adds `macro_N` patched into it with a
+  cable trim that maps the knob onto a useful range of that input (about 0..2×
+  the value for frequency/time controls, the control's range otherwise,
+  clamped to start at its minimum) and a knob value that keeps the current
+  sound. **Patch macro** patches an existing macro into another free input with
+  a trim that keeps that input's current value; one knob then drives several
+  inputs, each scaled by its own cable trim.
+- **MIDI learn and map.** **MIDI learn** toggles learn mode (`is-learning` on
+  the root); clicking a dial, a macro knob or a macro name then calls
+  `onLearnParameter({nodeIndex, name, node})` instead of revealing JSON (dial
+  drags still edit). The armed control (`.is-learn-armed`, from
+  `setMidiLearn({node, name})`, keyed by node id) flashes and the toolbar hint
+  names it. The armed target is dropped when another project opens or its node
+  is removed (the coordinator's mapper is keyed by project and node id too), so
+  a CC never lands on whatever node shifted into its index. Dials and macros with a
+  mapping show `CC74`. The **MIDI map (n)** list edits each mapping's channel,
+  min and max and removes it. Macro knobs, MIDI map fields and the trim form
+  carry `data-focus-key`, so keyboard focus returns to the same control after
+  the rebuild that follows a committed edit. See [live-input.md](live-input.md#midi-cc-mapping).
 
 ## Module windows (pop-out)
 
@@ -256,7 +323,9 @@ Useful integration selectors: `.rack-view`, `.rack-toolbar`, `.rack-viewport`,
 `.rack-jack[data-direction="input"][data-port="gain"]`, `.rack-cable`,
 `.rack-cable.is-probe[data-channel="y1"]`, `.rack-cable-label`, `.rack-scope-screen`,
 `.rack-scope-jack[data-channel="x"]`, `.rack-family-output`, `.rack-module-pop`,
-`.rack-module-stub`, `.rack-stub-focus`, `.rack-stub-popin` and (in module
+`.rack-module-stub`, `.rack-stub-focus`, `.rack-stub-popin`, `.rack-cable[data-signal]`,
+`.rack-cable[data-trimmed]`, `.rack-trim`, `.rack-add-module`, `.rack-auto-route input`,
+`.rack-learn`, `.rack-macro`, `.rack-macro-knob`, `.rack-midi-map`, `.rack-midi-row` and (in module
 windows) `.rack-module-window .rack-module.is-window`. Controls have labels **Focus track**, **Find rack module**,
 and **Rack zoom**. Project text uses DOM text APIs, never HTML interpolation.
 
@@ -301,3 +370,10 @@ rebuild, selection/dimming, Focus and Pop in, ignored unknown ids, column
 reflow and scale-to-fit on window resize and `refreshLayout()`, and the
 oscilloscope screen moving to its window and growing with it.
 They load an isolated browser document and do not restart or modify the preview.
+
+`internal/workbench/rack-aids.browser.mjs` runs against a served workbench
+(`WORKBENCH_URL`) with a fake Web MIDI controller: signal classes and legend,
+trim apply/reset (with engine validation), auto-routing on and off, a macro that
+keeps the sound and is turned by keyboard, MIDI learn on a macro and on a dial,
+CC moves previewing then committing, map range edits and removal, cable and
+module removal. Pure logic is in `rack-patching.test.mjs` and `midi-map.test.mjs`.

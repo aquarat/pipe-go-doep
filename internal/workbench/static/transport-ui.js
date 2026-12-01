@@ -1,15 +1,17 @@
 import { createLiveTransport } from './live-client.js';
 import { soundSignature } from './project-state.js';
+import { trackIDs, normalizeMix, effectiveMutes, mergeVoices } from './track-mix.js';
 
 const clamp = (n, max) => Math.max(0, Math.min(max, Number.isFinite(n) ? n : 0));
 const clock = seconds => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, '0')}`;
 
 // Stable element references survive adoption into a detached monitor window.
-export function createTransportUI(root, { audio, wave, onTime, onError, onStateChange, canPlay, renderedMatches, onProbe = () => {}, onProbeReset = () => {}, onPlayState = () => {} }) {
+export function createTransportUI(root, { audio, wave, onTime, onError, onStateChange, canPlay, renderedMatches, renderedNote = () => '', onProbe = () => {}, onProbeReset = () => {}, onPlayState = () => {}, onClips = () => {} }) {
   const find = name => root.querySelector(`#transport-${name}`);
   const play = find('play'), stop = find('stop'), mode = find('mode'), seekbar = find('seek');
   const position = find('position'), message = find('state'), audition = find('audition');
   const loop = find('loop'), loopStart = find('loop-start'), loopEnd = find('loop-end');
+  const strip = find('tracks');
   const liveAvailable = window.isSecureContext && typeof AudioWorkletNode !== 'undefined';
   if (!liveAvailable) {
     mode.querySelector('[value=live]').disabled = true; mode.value = 'rendered';
@@ -19,6 +21,9 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
   let scrubState = null, grainTimer, restoring = false, destroyed = false, probes = [];
   // Live keyboard input, reapplied to each new live transport.
   let input = { enabled: false, ahead: .03, adaptive: true }, voices = {};
+  // Track mute/solo: browser view state, saved with the other transport
+  // preferences per project. It reaches the engine as Voice.mute.
+  let tracks = [], mix = { mute: [], solo: [] };
   const removers = [];
   const listen = (target, event, fn) => { target.addEventListener(event, fn); removers.push(() => target.removeEventListener(event, fn)); };
   const isLive = () => mode.value === 'live';
@@ -32,7 +37,34 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
     return previous;
   }
   function preferences() {
-    if (!restoring) onStateChange({ mode: mode.value, audition: audition.checked, loop: loop.checked, start: Number(loopStart.value), end: Number(loopEnd.value) });
+    if (!restoring) onStateChange({ mode: mode.value, audition: audition.checked, loop: loop.checked, start: Number(loopStart.value), end: Number(loopEnd.value), mix });
+  }
+  // Live input voices plus mutes; a key played on a muted track still sounds.
+  const engineVoices = (next = voices) => mergeVoices(next, effectiveMutes(tracks, mix));
+  function drawTracks() {
+    const muted = new Set(effectiveMutes(tracks, mix)), doc = root.ownerDocument;
+    strip.hidden = !tracks.length;
+    strip.replaceChildren(...tracks.map(track => {
+      const chip = doc.createElement('span');
+      chip.className = 'transport-track' + (muted.has(track) ? ' is-muted' : '');
+      chip.dataset.track = track;
+      const name = doc.createElement('span'); name.className = 'transport-track-name'; name.textContent = track;
+      chip.append(name, ...['mute', 'solo'].map(kind => {
+        const button = doc.createElement('button');
+        button.type = 'button'; button.dataset.kind = kind; button.dataset.track = track;
+        button.textContent = kind === 'mute' ? 'M' : 'S';
+        button.setAttribute('aria-pressed', String(mix[kind].includes(track)));
+        button.setAttribute('aria-label', `${kind === 'mute' ? 'Mute' : 'Solo'} track ${track}`);
+        button.title = kind === 'mute' ? 'Mute: silence this track\'s score notes' : 'Solo: mute every track that is not soloed';
+        return button;
+      }));
+      return chip;
+    }));
+  }
+  function toggleTrack(kind, track) {
+    const list = mix[kind];
+    mix = { ...mix, [kind]: list.includes(track) ? list.filter(id => id !== track) : tracks.filter(id => id === track || list.includes(id)) };
+    drawTracks(); live?.setVoices(engineVoices()); preferences();
   }
   function showTime(seconds) {
     time = clamp(seconds, duration);
@@ -51,7 +83,7 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
         : state?.monitoring ? 'Live input · play your keyboard' : 'Live synth · ready';
       if (input.enabled && (state?.monitoring || state?.playing)) message.textContent += ` · buffer ${Math.round((state.inputAhead || 0) * 1000)} ms`;
       if (state?.underruns) message.textContent += ` · ${state.underruns} buffer underrun${state.underruns === 1 ? '' : 's'}`;
-    } else if (liveAvailable) message.textContent = renderedMatches() ? 'Rendered WAV · snapshot of the last render' : 'Render this project to play its WAV';
+    } else if (liveAvailable) message.textContent = renderedMatches() ? `Rendered WAV · ${renderedNote() ? renderedNote() + ' · ' : ''}snapshot of the last render` : 'Render this project to play its WAV';
   }
   function newLive() {
     const current = ++generation;
@@ -60,17 +92,23 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
       onTime: seconds => { if (current === generation && isLive() && !scrubState && !destroyed) showTime(seconds); },
       onError: error => { if (current === generation) report(error); },
       onProbe: block => { if (current === generation && isLive() && !destroyed) onProbe(block); },
+      onClips: state => { if (current === generation && !destroyed) onClips(state); },
     });
   }
   function attachLive() {
     const next = newLive();
     next.setProbes(probes); onProbeReset();
-    next.setVoices(voices); // setInput follows setProject: monitor mode needs a project
+    next.setVoices(engineVoices()); // setInput follows setProject: monitor mode needs a project
     return next;
   }
+  // Loop bounds in seconds that land on the sample a note at that beat starts
+  // on: rounded as Go's score.BeatSample (beat × samples per beat), not as
+  // seconds × rate, which can differ by one frame at a .5 tie and lose the
+  // note's trigger when the loop wraps.
   function region() {
-    const scale = 60 / (Number(project?.bpm) || 120);
-    return { enabled: loop.checked, start: Number(loopStart.value) * scale, end: Number(loopEnd.value) * scale };
+    const rate = Number(project?.sample_rate) || 44100, perBeat = 60 / (Number(project?.bpm) || 120) * rate;
+    const at = beats => { const n = Number(beats); return Number.isFinite(n) ? Math.round(n * perBeat) / rate : n; };
+    return { enabled: loop.checked, start: at(loopStart.value), end: at(loopEnd.value) };
   }
   function applyLoop() {
     const range = region();
@@ -111,7 +149,8 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
     if (scrubState) { releaseScrub(); pause(); }
     if (playing()) { pause(); return; }
     if (!project || !canPlay()) return;
-    if (isLive()) { audio.pause(); await live.play(time >= duration ? 0 : time); }
+    // Live mode plays on past the song's end: resume where the engine is.
+    if (isLive()) { audio.pause(); await (live.state.performing ? live.play() : live.play(time >= duration ? 0 : time)); }
     else if (renderedMatches() && Number.isFinite(audio.duration)) { if (audio.ended) audio.currentTime = 0; await playRendered(); }
     else onError('Render this project to play its audio.');
     showState();
@@ -164,6 +203,10 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
     showState(); preferences();
   });
   listen(audition, 'change', preferences);
+  listen(strip, 'click', event => {
+    const button = event.target.closest?.('button[data-kind]');
+    if (button && strip.contains(button)) toggleTrack(button.dataset.kind, button.dataset.track);
+  });
   for (const input of [loop, loopStart, loopEnd]) listen(input, 'change', applyLoop);
   listen(seekbar, 'pointerdown', event => {
     if (event.button !== 0) return;
@@ -209,11 +252,17 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
         loopStart.value = String(saved.start ?? 0); loopEnd.value = String(saved.end ?? Math.min(4, Number(next.beats) || 4));
       }
       project = next;
+      const ids = trackIDs(next), reshaped = ids.join('\n') !== tracks.join('\n');
+      if (changed || reshaped) {
+        tracks = ids; mix = normalizeMix(changed ? saved.mix : mix, ids);
+        drawTracks();
+      }
       const seconds = Number(next.beats) * 60 / Number(next.bpm) + Number(next.tail_seconds || 0);
       duration = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
       seekbar.max = String(duration); loopStart.max = loopEnd.max = String(duration * (Number(next.bpm) || 120) / 60);
       const nextSignature = soundSignature(next);
       if (changed || nextSignature !== signature) live?.setProject(next);
+      if (changed || reshaped) live?.setVoices(engineVoices());
       if (changed && input.enabled) void live?.setInput(input);
       signature = nextSignature;
       applyLoop(); restoring = false; showTime(time); showState();
@@ -232,11 +281,21 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
     // Live input runs through the live synth whichever source the transport plays.
     setInput(next) { input = { ...input, ...next }; return live ? live.setInput(input) : Promise.resolve(false); },
     setVoices(next) {
-      live?.setVoices(next);
+      live?.setVoices(engineVoices(next));
       // Keep held notes for a replacement transport, not one-off note-ons.
       voices = Object.fromEntries(Object.entries(next || {}).map(([track, voice]) => [track, { ...voice, retrigger: false }]));
     },
+    // Tracks whose score is silenced by mute/solo, for render options.
+    mutedTracks: () => effectiveMutes(tracks, mix),
+    // The loop region in beats, as entered.
+    loopBeats: () => ({ start: Number(loopStart.value), end: Number(loopEnd.value) }),
     wake() { return live ? live.wake() : Promise.resolve(false); },
+    // Live cue mode (clip launcher); it needs the live synth source.
+    setPerformance(on) {
+      if (on && !isLive()) { report('Live mode plays through the live synth; switch Source to Live synth.'); return false; }
+      live?.setPerformance(on); return !!live;
+    },
+    cue(list) { live?.cue(list); },
     // For recording in time with the score, or null when nothing plays:
     // seconds(at) maps performance.now() time to the transport seconds being
     // heard (the stop position once stopped); running() says if it still plays.

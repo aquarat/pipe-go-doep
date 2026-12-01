@@ -14,7 +14,9 @@ self.onmessage = ({ data }) => {
     return;
   }
   try {
-    const result = self.pipeGoDoepRequest(data.action, data.json);
+    const result = typeof data.options === 'string'
+      ? self.pipeGoDoepRequest(data.action, data.json, data.options)
+      : self.pipeGoDoepRequest(data.action, data.json);
     const transfer = result.body instanceof Uint8Array ? [result.body.buffer] : [];
     self.postMessage({ type: 'result', id: data.id, ...result }, transfer);
   } catch (error) {

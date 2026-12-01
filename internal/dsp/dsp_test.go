@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-var moduleKinds = []string{"constant", "sine", "pulse", "triangle", "saw", "wavetable", "noise", "adsr", "vca", "mixer", "pan", "lowpass", "delay", "drive", "bitcrush"}
+var moduleKinds = []string{"constant", "sine", "pulse", "triangle", "saw", "wavetable", "noise", "adsr", "vca", "mixer", "pan", "lowpass", "delay", "drive", "bitcrush", "table", "lfo", "ahd"}
 
 func setup(t *testing.T, kind string, params map[string]float64, sr int, seed uint64) (Module, []float64, []float64) {
 	t.Helper()
@@ -71,7 +71,7 @@ func TestFactoryValidation(t *testing.T) {
 
 func TestPortContract(t *testing.T) {
 	wantInputs := map[string]string{
-		"constant": "value", "sine": "freq,reset", "pulse": "freq,duty,reset", "triangle": "freq,reset", "saw": "freq,reset", "wavetable": "freq,reset", "noise": "freq,reset", "adsr": "gate,trigger", "vca": "in,gain", "mixer": "a,b,c,d", "pan": "in,pan", "lowpass": "in,cutoff", "delay": "in,time,feedback,mix", "drive": "in,amount", "bitcrush": "in,bits,rate",
+		"constant": "value", "sine": "freq,reset", "pulse": "freq,duty,reset", "triangle": "freq,reset", "saw": "freq,reset", "wavetable": "freq,reset", "noise": "freq,reset", "adsr": "gate,trigger", "vca": "in,gain", "mixer": "a,b,c,d", "pan": "in,pan", "lowpass": "in,cutoff", "delay": "in,time,feedback,mix", "drive": "in,amount", "bitcrush": "in,bits,rate", "table": "freq,trigger", "lfo": "rate,trigger,depth,offset", "ahd": "trigger",
 	}
 	for _, kind := range moduleKinds {
 		m, _, _ := setup(t, kind, nil, 48000, 0)
@@ -85,6 +85,8 @@ func TestPortContract(t *testing.T) {
 		want := "out"
 		if kind == "pan" {
 			want = "left,right"
+		} else if kind == "table" {
+			want = "freq,ratio,level"
 		}
 		if got := strings.Join(m.Outputs(), ","); got != want {
 			t.Errorf("%s outputs = %s, want %s", kind, got, want)

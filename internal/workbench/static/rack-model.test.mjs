@@ -21,6 +21,9 @@ const constructors = {
   delay: { in: signal, time: [0.25, 0, 2], feedback: [0.3, -0.99, 0.99], mix: [0.25, 0, 1] },
   drive: { in: signal, amount: [2, 0, 100] },
   bitcrush: { in: signal, bits: [8, 1, 16], rate: [8000, 0, 8000] },
+  table: { freq: [440, 0, 1000000], trigger: gate, step: [0.05, 0.001, 10], step_beats: [0, 0, 64], loop: [0, -1, 15, true], length: [0, 0, 16, true] },
+  lfo: { rate: [1, 0, 1000], trigger: gate, depth: [1, -1000000, 1000000], offset: signal, shape: [0, 0, 6, true], sync_beats: [0, 0, 1024], mode: [0, 0, 2, true] },
+  ahd: { trigger: gate, attack: [0.005, 0, 60], hold: [0, 0, 60], decay: [0.2, 0, 60], curve: [0, 0, 1, true] },
 };
 
 test('every exported control matches DSP constructor defaults and inclusive bounds', () => {
@@ -196,4 +199,15 @@ test('node identifiers use the same length, character and end rules as the score
     const project = patch(); project.nodes[1].id = id;
     assert.equal(reconnectProject(project, { connectionIndex: 0, end: 'from', ref: `${id}.out` }).connections[0].from, `${id}.out`);
   }
+});
+
+test('parameter edits keep a table node\'s rows', () => {
+  const rows = [{ transpose: 12 }, { transpose: 7, level: 0.5 }];
+  const project = { sample_rate: 8000, nodes: [{ id: 'arp', type: 'table', rows }] };
+  const edited = editParameter(project, { nodeIndex: 0, name: 'loop', value: -1 });
+  assert.deepEqual(edited.nodes[0].rows, rows);
+  assert.notEqual(edited.nodes[0].rows, rows);
+  materializeDefaults(edited);
+  assert.deepEqual(edited.nodes[0].rows, rows);
+  assert.deepEqual(MODULES.table.outputs, ['freq', 'ratio', 'level']);
 });

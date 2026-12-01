@@ -10,7 +10,8 @@ the offline PCM16 WAV renderer and its pre-clamp statistics are unchanged.
 The engine saves a checkpoint every half second of canonical playback. A
 checkpoint includes all module state, port values, sequence sample/event cursors,
 oscillator phase/reset edges, envelope stage/remaining/increment, noise register
-and clock, filter integrators/coefficient cache, bitcrusher hold/phase, and delay
+and clock, filter integrators/coefficient cache, bitcrusher hold/phase, table
+row/sample count, LFO phase/count/random state, AHD stage/position, and delay
 write index/history. Concrete type-switch clones deep-copy delay buffers. Only
 immutable graph/port/event metadata is shared.
 
@@ -70,6 +71,11 @@ allocation. `ProbeData()` returns the last read's values interleaved per frame
   base/default value including live 8 ms ramps.
 - Bus probes read the output after master gain and before the `[-1, 1]` clamp.
 
+Cable trims (`scale`/`offset` on a connection) are parameters, not structure:
+an `Update` that changes only trims keeps the patch and its state and applies
+the new trims from the next frame (unramped), like the 8 ms parameter path.
+The browser's `live-client.js` structure key also ignores trims.
+
 Probes are observers only: PCM, checkpoints and offline WAV output are
 identical with or without them. They persist across `Seek` and both kinds of
 `Update`; structural updates re-resolve them against the new patch (so they
@@ -111,7 +117,10 @@ node bound to that track:
 - `retrigger`: `trigger` pulses for one frame at the start of the next block. A
   retrigger with `active` false (a key pressed and released between two reads)
   still holds the gate for 10 ms, so short taps are heard.
-- `mute`: the track's score notes are silent; its cursor still advances.
+- `mute`: the track's score notes are silent; its cursor still advances. A live
+  note (`active` or a tap) on a muted track still sounds: mute only gates the
+  score. The workbench's track mute/solo uses this field too, so a voice can be
+  `{mute: true, active: false}` with no live input at all.
 
 `ReadFree(ctx, frames)` produces audio with every track's score silent, without
 moving the position, the sequence cursors or creating checkpoints, and without an
@@ -121,13 +130,92 @@ block that plays it.
 
 Any live state makes the running history non-canonical, like a parameter edit:
 no checkpoints are saved, and the next seek rebuilds the latest project from a
-canonical checkpoint or from zero, so seeking after live input is exact. Offline
-rendering never sees voices.
+canonical checkpoint or from zero, so seeking after live input is exact. The
+same holds for mute: muted reads leave no checkpoints, and a seek after
+unmuting (or while still muted) restores a checkpoint of the unmuted score and
+simulates from it; the mute then applies from the next read, releasing any note
+the seek landed in. Offline rendering never sees voices; it takes
+`RenderOptions` instead (below).
+
+## Offline render options
+
+`RenderWithOptions(ctx, d, w, RenderOptions{Mute, StartBeat, EndBeat, Repeats})`
+(`Render` is the zero value) shapes a WAV export:
+
+- `Mute`: track ids whose sequences never open their gate (unknown ids are an
+  error). Sources not driven by a sequence, such as a free-running drone, still
+  sound.
+- `StartBeat`/`EndBeat`: a beat range; `EndBeat` 0 means the score end. The patch
+  runs silently from beat 0 to the start, so the range sounds exactly as that part
+  of the full song (first-pass frames equal the matching slice of a full render).
+  Range bounds round to samples exactly as score notes do (`score.BeatSample`,
+  beat × samples per beat), so a range that starts on a note's beat starts on
+  its onset; seconds × rate can differ by a frame at a .5 tie. The live
+  transport's loop bounds use the same rounding.
+- `Repeats` (1..256, 0 = 1): the range plays this many times. At each pass the
+  sequences are put back exactly as a live loop's seek leaves them: cursors, held
+  pitch and velocity, and pitch effects (a slide glides from the same source
+  pitch, an arpeggio or vibrato resumes at the same phase), so every pass of a
+  sequence's outputs is identical. Every other module keeps its state, so a delay
+  tail from one pass rings into the next, as if the section were written out
+  several times. (The live transport's loop seeks the whole patch instead, so its
+  passes are identical in every module.) On every pass after the first, a note
+  already sounding at the range start (written earlier, or pulled earlier by a
+  groove) is retriggered there, so each repeat begins with a note-on; the first
+  pass stays the exact slice of the song.
+- The tail (`tail_seconds`) follows the last pass once. For a range that ends
+  before the score end the sequences hold: gates close, no later note starts,
+  and the last note's pitch effects (vibrato, arpeggio, slide) run on through its
+  release as they would in the song.
+
+Output length is `repeats × range + tail` frames, using the same rounding as a
+whole-score render, which the zero options reproduce byte for byte. Equal options
+give identical bytes. `StemOptions(d, o, track)` mutes every other track for a
+per-track stem.
 
 The bridge's `read` payload takes two optional fields: `"free": true` uses
 `ReadFree` (`done` is then always false and `position` does not move), and
 `"voices": {...}` calls `SetVoices` before reading. Voices omitted from a read
 keep their previous state; `{}` releases all. A rejected payload changes nothing.
+
+## Live mode
+
+Live mode ([live-mode.md](live-mode.md)) lets each track play a clip (a looping
+pattern, its order from an entry, or nothing) switched by quantised cues.
+
+- `SetPerformance(true)` gives every sequence node a performer whose clip is
+  the track's order from entry 0 at beat 0, fast-forwarded to the current
+  sample: the song, so entering is seamless. `SetPerformance(false)` puts each
+  node back on its compiled song events at the current sample.
+- In live mode a sequence node holds only the current pattern pass's events.
+  When the sample reaches the pass end it compiles the next pass with
+  `score.Document.CompilePass` (the song scheduler, one order entry at a time,
+  carrying compensated summation across entries), or fires a pattern-end cue.
+  Beat-grid and `now` cues store their firing sample and start beat when queued,
+  so `Cue` before a read at a given position always fires at the same sample.
+- The node keeps the last started event of a replaced pass as `carry`, so a
+  cut note's pitch effects continue into its release and the next slide starts
+  from it.
+- `Cue` validates the whole list (`ValidateCues`; at most 64) before queueing
+  any; cues need live mode. `Clips()` reports each track with a sequence node.
+- Live mode is non-canonical: no checkpoints are saved, and `Read` is not
+  limited to the song's frames. `Seek` keeps live mode but restarts every track
+  on the song at the target and drops cues (also when the seek is cancelled
+  part-way; a rejected frame changes nothing). A structural `Update` keeps live
+  mode, the position (even past the song) and each track's clip and loop
+  phase on the new score, and reschedules pending cues from there; module
+  state restarts. A parameter-only update changes nothing about clips.
+- Beat-grid and `now` cues are scheduled on each track's grooved clock
+  (`score.Document.TrackBeatSample` and its inverse `TrackSampleBeat`), so the
+  cut and the new pass's first onset coincide. Pattern clips must be at least
+  `MinLoopFrames` (64) long.
+- Performer state is plain values, and `Patch.clone` copies it.
+
+The bridge's `read` payload takes `"perform": bool` (applied before the block)
+and `"cues": [...]` (applied after `perform`; 409 without live mode). Voices,
+perform and cues are all validated before any of them applies, so a rejected
+read changes nothing. Results include `"performing"` and, while performing,
+`"clips"`; `done` is never true while performing.
 
 ## Verification
 

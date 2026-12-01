@@ -15,7 +15,17 @@ type Module interface {
     Tick(inputs, outputs []float64)
 }
 func New(kind string, params map[string]float64, sampleRate int, seed uint64) (Module, error)
+
+type Row struct { Transpose int; Level float64 }
+type Options struct { SampleRate int; Seed uint64; BPM float64; Rows []Row }
+func NewWithOptions(kind string, params map[string]float64, o Options) (Module, error)
 ```
+
+`New` is `NewWithOptions` without a tempo or rows. The engine builds every node
+with `NewWithOptions`, passing the document `bpm` and, for `table`, the node's
+`rows`. Only tempo-synced params (`table.step_beats`, `lfo.sync_beats`) need a
+tempo; asking for them with `BPM` 0 is an error. `Rows` on any type other than
+`table` is an error.
 
 - Sample rates are integer **8000–96000 Hz**. Names are case-sensitive.
 - Every input name is also an optional constructor parameter that sets its
@@ -34,7 +44,8 @@ func New(kind string, params map[string]float64, sampleRate int, seed uint64) (M
   Real-time values are clamped to their ranges; nonfinite values become zero
   before clamping. Ordinary signal inputs/outputs have a generous ±1,000,000
   numerical guard, not a musical limiter. Typical audio amplitude is ±1.
-- Outputs are mono `out`, except `pan`, whose outputs are `left`, `right`.
+- Outputs are mono `out`, except `pan` (`left`, `right`) and `table`
+  (`freq`, `ratio`, `level`).
 - Sequencing is an engine responsibility, not a DSP module. Oscillators do not
   track notes or gates; connect `freq`, `reset`, and an ADSR/VCA as desired.
 
@@ -60,6 +71,9 @@ both endpoints. `in`, mixer `a`–`d`, and `value` accept ±1,000,000.
 | `delay` | `in=0`, `time=0.25`, `feedback=0.3`, `mix=0.25` | — | Fractional delay with internal feedback. |
 | `drive` | `in=0`, `amount=2` | — | Normalized hyperbolic-tangent saturation. |
 | `bitcrush` | `in=0`, `bits=8`, `rate=8000` | — | Quantization followed by sample-and-hold. |
+| `table` | `freq=440`, `trigger=0` | `step=0.05`, `step_beats=0`, `loop=0`, `length=0`, plus node `rows` | Steps through rows of transpose/level after each trigger. |
+| `lfo` | `rate=1`, `trigger=0`, `depth=1`, `offset=0` | `shape=0`, `sync_beats=0`, `mode=0` | Low-frequency modulator, free, retriggered or one-shot, optionally tempo-synced. |
+| `ahd` | `trigger=0` | `attack=0.005`, `hold=0`, `decay=0.2`, `curve=0` | One-shot attack-hold-decay envelope. |
 
 ### Oscillators
 
@@ -96,7 +110,8 @@ both endpoints. `in`, mixer `a`–`d`, and `value` accept ±1,000,000.
   zero. Seed zero is valid. Different seeds can map to the same finite register
   state; identical seeds/configurations produce identical noise. Independent
   streams require different seeds supplied by the caller.
-- Other modules ignore the seed and have deterministic initial state. Integer
+- `lfo` random shapes also use the seed (see below). Other modules ignore the
+  seed and have deterministic initial state. Integer
   noise is bit-reproducible; floating-point transcendental results should not be
   assumed bit-identical across every Go platform/toolchain.
 
@@ -174,6 +189,116 @@ both endpoints. `in`, mixer `a`–`d`, and `value` accept ±1,000,000.
   Depth and input changes take effect at the next capture. Sample-rate reduction
   has no anti-alias prefilter; its aliasing and stair steps are intentional.
 
+### Table
+
+An instrument table in the spirit of the Dirtywave M8's: a short list of rows
+played at a fixed rate after each note, for arpeggios, octave chirps and
+stepped level shapes. Rows are not params: they are the node's `rows` field
+(1–16 rows, each `{"transpose": int −48..48, default 0, "level": 0..1, default 1}`).
+A table with no `rows` has one identity row `{transpose 0, level 1}`.
+
+- Outputs: `freq = in × ratio`, `ratio = 2^(transpose/12)` and `level`, all for
+  the current row. `freq` input: **0–1,000,000** Hz (no oscillator limit: the
+  oscillator it feeds clamps). Patch `level` into a VCA gain for level steps,
+  or `ratio` into anything that should follow the row's pitch.
+- `trigger`: **0–1**. A crossing from ≤0.5 to >0.5 restarts at row 0 on that
+  sample. Before the first trigger the table sits on row 0 and does not move.
+- `step`: static **0.001–10 seconds** per row. `step_beats`: static
+  **0–64 beats**; above 0 it replaces `step` with `step_beats × 60 / bpm`.
+  Row k starts on sample `round(k × step × SR)` after the trigger (half up),
+  computed from a sample count so long tables never drift from the tempo.
+  At least one sample per row.
+- `length`: static integer **0–16**, rows used; 0 means all rows. It must not
+  exceed the number of rows.
+- `loop`: static integer **−1–15**, the row to jump to after the last used row;
+  **−1 holds the last row**. It must be below `length`. Default 0 loops the whole
+  table, as in the M8.
+- Rows are edited in the workbench's JSON pane; the rack shows and edits the
+  static params and keeps `rows` intact.
+- Unlike the M8, a table row has no per-row effect commands; transpose and level
+  are the only columns.
+
+### LFO
+
+- Output `out = offset + depth × wave`, where `wave` is −1..1. `depth`, `offset`:
+  **±1,000,000**, so an LFO can drive a frequency or cutoff directly
+  (for example `depth=900, offset=1400` on `lowpass.cutoff`).
+- `rate`: **0–1000 Hz**, modulatable. 0 holds the phase.
+- `sync_beats`: static **0–1024 beats**. Above 0 one cycle lasts that many beats
+  and `rate` is ignored. The synced phase is computed from a sample count since
+  the render start (or the last retrigger), so cycle edges stay exactly on the
+  beat grid: a 1-beat square at 120 BPM and 48 kHz flips every 12000 samples.
+- `shape`: static integer **0–6**, at phase `p` in [0, 1):
+  0 sine `sin(2πp)`; 1 triangle (0 → 1 → −1 → 0, in phase with the sine);
+  2 saw down `1 − 2p`; 3 saw up `2p − 1`; 4 square (+1 for `p < 0.5`, else −1);
+  5 random step (a new uniform value in [−1, 1) each cycle, held);
+  6 drunk (each cycle walks up to ±0.25 from the previous point, reflecting at
+  ±1, and glides linearly to it over the cycle: continuous, never jumps).
+- `mode`: static integer **0–2**. 0 free: runs from sample 0, ignores `trigger`.
+  1 retrigger: a rising `trigger` resets the phase to 0 on that sample.
+  2 once: waits at phase 0 until a trigger, runs one cycle, then holds the value
+  at the end of the cycle (`wave(1)`: saw up holds +1, saw down −1, sine 0); each
+  new trigger runs another cycle.
+- Each sample is evaluated at the current phase before advancing, like the
+  oscillators. A new random value is drawn at every cycle start, including a
+  retrigger. Random values come from a SplitMix64 stream seeded by the node seed
+  (the engine derives it from the document `seed` and node index): identical
+  scores render identically, and different LFO nodes are decorrelated.
+
+### AHD
+
+- `trigger`: **0–1**, rising edge (re)starts the envelope from its current
+  level. Holding trigger high does not restart it.
+- `attack`, `hold`, `decay`: static **0–60 seconds**, rounded up to whole
+  samples. Attack lasts at least one sample, so with `attack=0` the trigger
+  sample emits the peak 1. Attack rises linearly to 1, hold stays at 1, decay
+  falls to 0 and the envelope idles at 0.
+- `curve`: static integer **0–1**. 0 linear decay; 1 exponential decay
+  `(1000^−x − 0.001) / 0.999` for progress x in [0, 1], −60 dB shaped but
+  reaching exactly 0 at the end. Attack is always linear.
+- Unlike `adsr`, there is no gate: the length is fixed by the times. Use it for
+  percussive hits, plucks, or a pitch blip (patch `out` into a VCA gain, or via
+  a mixer into a frequency).
+
+### Live edits
+
+Parameter-only edits keep the module state (see `live-engine.md`). For these
+modules, `rows`, `length`, `loop`, `shape`, `mode`, `sync_beats` and `curve`
+switch immediately; `step` and the AHD times ramp over the usual 8 ms. A table
+keeps its current row and its start time (a row beyond the new length clamps to
+the last row). A tempo change rebuilds the patch, like any tempo change.
+
+### Demo
+
+A pulse lead arpeggiated by a table (root, octave, fifth, minor third, each a
+thirty-second note at 132 BPM, with stepped levels), a triangle LFO synced to two
+beats sweeping its duty, and an exponential AHD for the note shape. It renders
+with `pipe-go-doep render demo.json` (4.14 s, peak 0.400):
+
+```json
+{
+  "version": 1, "title": "Table, LFO and AHD demo", "sample_rate": 44100, "bpm": 132, "beats": 8, "tail_seconds": 0.5, "seed": 7,
+  "tracks": [{"id": "lead", "patterns": {"a": [{"note": "A3", "beats": 1}, {"note": "C4", "beats": 1}, {"note": "E3", "beats": 1}, {"note": "G3", "beats": 1}]}, "order": ["a", "a"], "transpose": 0}],
+  "nodes": [
+    {"id": "seq", "type": "sequence", "track": "lead"},
+    {"id": "arp", "type": "table", "params": {"step_beats": 0.125, "loop": 0},
+     "rows": [{"transpose": 0}, {"transpose": 12, "level": 0.6}, {"transpose": 7, "level": 0.8}, {"transpose": 3, "level": 0.5}]},
+    {"id": "osc", "type": "pulse"},
+    {"id": "wobble", "type": "lfo", "params": {"shape": 1, "sync_beats": 2, "depth": 0.3, "offset": 0.5}},
+    {"id": "env", "type": "ahd", "params": {"attack": 0.002, "hold": 0.05, "decay": 0.35, "curve": 1}},
+    {"id": "level", "type": "vca"},
+    {"id": "amp", "type": "vca"}
+  ],
+  "connections": [
+    {"from": "seq.freq", "to": "arp.freq"}, {"from": "seq.trigger", "to": "arp.trigger"},
+    {"from": "arp.freq", "to": "osc.freq"}, {"from": "wobble.out", "to": "osc.duty"},
+    {"from": "osc.out", "to": "level.in"}, {"from": "arp.level", "to": "level.gain"},
+    {"from": "level.out", "to": "amp.in"}, {"from": "seq.trigger", "to": "env.trigger"}, {"from": "env.out", "to": "amp.gain"}
+  ],
+  "output": {"left": "amp.out", "right": "amp.out", "gain": 0.4}
+}
+```
+
 ## Verification
 
 Run `go test ./internal/dsp` using the repository's Go toolchain. Tests cover
@@ -182,4 +307,10 @@ sine pitch/amplitude, oscillator fundamentals and reset edges, reduced saw alias
 energy, table quantization, both LFSR periods and reproducibility, envelope
 timing/retrigger/release, integer/fractional/max delay timing, modulated feedback
 stability, filter response/stability, sample-and-hold timing, equal-power pan,
-gain/mixing, and the saturation transfer.
+gain/mixing, and the saturation transfer. For the modulators they cover table
+row timing to the sample (including fractional steps over 1000 rows and
+`step_beats` at a tempo), loop/hold/length, retrigger, LFO shapes, exact
+tempo-synced cycle edges, the three trigger modes, seeded random/drunk
+determinism, AHD timing/curves/retrigger, validation, clones and live ramps.
+`internal/engine/modules_test.go` checks live seek equals a straight render for
+a patch using all three, and that a rows-only edit keeps module state.

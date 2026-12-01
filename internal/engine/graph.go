@@ -11,7 +11,11 @@ import (
 	"github.com/aquarat/pipe-go-doep/internal/score"
 )
 
-type cable struct{ source, output, input int }
+// A cable copies source × scale + offset into its input (see score.Connection).
+type cable struct {
+	source, output, input int
+	scale, offset         float64
+}
 type unit struct {
 	id              string
 	module          dsp.Module
@@ -46,14 +50,14 @@ func Compile(d *score.Document) (*Patch, error) {
 			}
 			var events []score.Event
 			events, err = d.CompileTrack(n.Track)
-			m = &sequence{events: events, frequency: 440, track: n.Track}
+			m = &sequence{events: events, song: events, frequency: 440, track: n.Track}
 		} else {
 			if n.Track != "" {
 				return nil, fmt.Errorf("node %q: only sequence nodes accept track", n.ID)
 			}
 			// Node-index-derived seeds make identical patches reproducible while
 			// keeping separate noise generators decorrelated.
-			m, err = dsp.New(n.Type, n.Params, d.SampleRate, d.Seed+uint64(i+1)*0x9e3779b97f4a7c15)
+			m, err = dsp.NewWithOptions(n.Type, n.Params, nodeOptions(d, i, n))
 		}
 		if err != nil {
 			return nil, fmt.Errorf("node %q: %w", n.ID, err)
@@ -106,7 +110,8 @@ func Compile(d *score.Document) (*Patch, error) {
 			return nil, fmt.Errorf("multiple cables into %q; use a mixer", c.To)
 		}
 		occupied[to] = true
-		p.units[to.node].cables = append(p.units[to.node].cables, cable{from.node, from.port, to.port})
+		scale, offset := c.Trim()
+		p.units[to.node].cables = append(p.units[to.node].cables, cable{from.node, from.port, to.port, scale, offset})
 		indegree[to.node]++
 		children[from.node] = append(children[from.node], to.node)
 	}
@@ -145,7 +150,8 @@ func (p *Patch) tick() (float64, float64) {
 	for _, i := range p.order {
 		u := &p.units[i]
 		for _, c := range u.cables {
-			u.inputs[c.input] = p.units[c.source].outputs[c.output]
+			// x*1+0 is x, so untrimmed cables render exactly as before.
+			u.inputs[c.input] = p.units[c.source].outputs[c.output]*c.scale + c.offset
 		}
 		u.module.Tick(u.inputs, u.outputs)
 	}
@@ -153,30 +159,61 @@ func (p *Patch) tick() (float64, float64) {
 }
 
 type sequence struct {
-	events    []score.Event
-	index     int
-	sample    int64
-	frequency float64
-	velocity  float64
-	track     string
+	// events is what plays: the compiled song, or in live cue mode the
+	// current clip pass (see perform.go). song keeps the compiled song.
+	events, song []score.Event
+	index        int
+	// started counts events whose onset has passed. The last of them keeps
+	// its pitch effects evolving through gate-off and release until the next
+	// onset; scorePitch is false while live input owns the frequency.
+	started    int
+	scorePitch bool
+	sample     int64
+	frequency  float64
+	velocity   float64
+	track      string
 	// Live input (see Voice). free: the transport is stopped, so the score is
 	// silent and the cursor holds still. mute: this track's score is silent.
 	free, mute, liveActive, liveTrigger bool
 	liveHold                            int
 	liveFrequency, liveVelocity         float64
+	// Offline render options (render.go). hold: no new score notes and the
+	// cursors stop, but the last note's pitch effects run on through its
+	// release (a range's tail). restart: the next frame retriggers a note
+	// already sounding (a repeat pass that begins inside a note).
+	hold, restart bool
+	// perf is live cue mode state (nil in song playback). carry is the last
+	// started event of a replaced pass, for release pitch and slides.
+	perf  *performer
+	carry *score.Event
+}
+
+// lastStarted is the most recent event whose onset has passed, or nil.
+func (s *sequence) lastStarted() *score.Event {
+	if s.started > 0 {
+		return &s.events[s.started-1]
+	}
+	return s.carry
 }
 
 func (*sequence) Inputs() []dsp.Port { return nil }
 func (*sequence) Outputs() []string  { return []string{"freq", "gate", "velocity", "trigger"} }
 func (s *sequence) Tick(_ []float64, out []float64) {
-	if !s.free {
+	if !s.free && !s.hold {
+		if s.perf != nil {
+			s.perform()
+		}
 		for s.index < len(s.events) && s.events[s.index].End <= s.sample {
 			s.index++
+		}
+		for s.started < len(s.events) && s.events[s.started].Start <= s.sample {
+			s.started++
 		}
 	}
 	out[1], out[3] = 0, 0
 	if s.liveActive || s.liveHold > 0 {
 		s.frequency, s.velocity = s.liveFrequency, s.liveVelocity
+		s.scorePitch = false
 		out[1] = 1
 		if s.liveTrigger {
 			out[3] = 1
@@ -185,17 +222,20 @@ func (s *sequence) Tick(_ []float64, out []float64) {
 		if s.liveHold > 0 {
 			s.liveHold--
 		}
-	} else if !s.free && !s.mute && s.index < len(s.events) {
-		e := s.events[s.index]
-		if s.sample >= e.Start && s.sample < e.End {
-			s.frequency = e.Frequency
-			s.velocity = e.Velocity
-			out[1] = 1
-			if s.sample == e.Start {
-				out[3] = 1
-			}
+	} else if !s.free && !s.mute && !s.hold && s.index < len(s.events) && s.sample >= s.events[s.index].Start {
+		e := &s.events[s.index]
+		s.frequency = e.PitchAt(s.sample)
+		s.velocity = e.Velocity
+		s.scorePitch = true
+		out[1] = 1
+		if s.sample == e.Start || s.restart {
+			out[3] = 1
 		}
+	} else if last := s.lastStarted(); !s.free && !s.mute && s.scorePitch && last != nil && last.FX != nil {
+		// Release and rests: animated pitch runs on from the last note.
+		s.frequency = last.PitchAt(s.sample)
 	}
+	s.restart = false
 	out[0] = s.frequency
 	out[2] = s.velocity
 	if !s.free {

@@ -1,4 +1,5 @@
 // Native ES module. Rendering is deliberately independent of the audio engine.
+import { orderPattern, orderTranspose, orderLabel, grooveWarp, fxSummary } from './score-model.js';
 const ROW = 30;
 const LANE = 104;
 const RULER = 28;
@@ -34,30 +35,32 @@ function buildTimeline(project) {
     const transpose = finite(track.transpose, 0);
     const model = { index, id: typeof track.id === 'string' ? track.id : `Track ${index + 1}`, transpose, occurrences: [], steps: [], min: 48, max: 72, end: 0 };
     let beat = 0, correction = 0;
-    const pitches = [];
+    const pitches = [], warp = grooveWarp(track.groove);
     const order = Array.isArray(track.order) ? track.order : [];
     for (let orderIndex = 0; orderIndex < order.length; orderIndex++) {
       if (orders++ >= MAX_ORDERS || count >= MAX_STEPS) { truncated = true; break; }
-      const name = typeof order[orderIndex] === 'string' ? order[orderIndex] : '(invalid pattern)';
+      const name = orderPattern(order[orderIndex]) ?? '(invalid pattern)', chain = orderTranspose(order[orderIndex]);
       const pattern = track.patterns && Object.hasOwn(track.patterns, name) && Array.isArray(track.patterns[name]) ? track.patterns[name] : [];
-      const occurrence = { name, index: orderIndex, start: beat, end: beat, steps: [], pointer: `/tracks/${index}/patterns/${escapePointer(name)}`, missing: !pattern.length };
+      const occurrence = { name, transpose: chain, label: orderLabel(order[orderIndex]), index: orderIndex, start: beat, end: beat, steps: [], pointer: `/tracks/${index}/patterns/${escapePointer(name)}`, missing: !pattern.length };
       for (let stepIndex = 0; stepIndex < pattern.length; stepIndex++) {
         if (count++ >= MAX_STEPS) { truncated = true; break; }
         const raw = pattern[stepIndex] && typeof pattern[stepIndex] === 'object' ? pattern[stepIndex] : {};
         const duration = clamp(finite(raw.beats, 0), 0, 5000);
         const gate = clamp(finite(raw.gate, 0.85), 0, 1);
         const velocity = clamp(finite(raw.velocity, 1), 0, 1);
-        const midi = midiPitch(raw.note, transpose);
+        const midi = midiPitch(raw.note, transpose + chain);
         const start = beat;
         // Match the compiler's compensated accumulation of absolute boundaries.
         const increment = duration - correction;
         const next = beat + increment;
         correction = (next - beat) - increment;
         beat = next;
-        const startSample = Math.round(start * samplesPerBeat);
+        // Samples follow the track groove (time warp); drawing stays in straight beats.
+        const startSample = Math.round(warp(start) * samplesPerBeat);
         const endBeat = gate === 1 ? beat : Math.min(start + duration * gate, beat);
-        const endSample = Math.min(Math.round(endBeat * samplesPerBeat), musicalEndSample);
-        const step = { index: stepIndex, occurrence: orderIndex, start, end: beat, duration, gate, velocity, midi, rest: raw.note === '.', note: typeof raw.note === 'string' ? raw.note : '?', pointer: `${occurrence.pointer}/${stepIndex}`, startSample, endSample, gateEnd: endSample / samplesPerBeat, audible: midi !== null && gate > 0 && endSample > startSample };
+        const endSample = Math.min(Math.round(warp(endBeat) * samplesPerBeat), musicalEndSample);
+        const fx = raw.note === '.' ? '' : fxSummary(raw.fx);
+        const step = { fx, stepEndSample: Math.round(warp(beat) * samplesPerBeat), index: stepIndex, occurrence: orderIndex, start, end: beat, duration, gate, velocity, midi, rest: raw.note === '.', note: typeof raw.note === 'string' ? raw.note : '?', pointer: `${occurrence.pointer}/${stepIndex}`, startSample, endSample, gateEnd: Math.min(Math.round(endBeat * samplesPerBeat), musicalEndSample) / samplesPerBeat, audible: midi !== null && gate > 0 && endSample > startSample };
         occurrence.steps.push(step);
         model.steps.push(step);
         if (midi !== null) pitches.push(midi);
@@ -100,7 +103,7 @@ function playbackPosition(model, track, seconds) {
     else high = middle;
   }
   const candidate = track.steps[low - 1];
-  const step = candidate && sample < Math.round(candidate.end * model.samplesPerBeat) ? candidate : null;
+  const step = candidate && sample < candidate.stepEndSample ? candidate : null;
   return { beat, occurrence: step ? track.occurrences[step.occurrence] : null, step };
 }
 
@@ -192,14 +195,14 @@ export function createScoreView(root, { onStateChange = () => {}, onReveal = () 
 
   function selectStep(step) {
     persist({ selectedStep: step.index });
-    selection.textContent = `${step.pointer} · beat ${format(step.start)} · ${step.rest ? 'rest' : `${step.note} → ${pitchName(step.midi)}`} · gate ${format(Math.max(0, step.gateEnd - step.start))} beats${step.start >= model.beats ? ' · outside musical end' : ''}`;
+    selection.textContent = `${step.pointer} · beat ${format(step.start)} · ${step.rest ? 'rest' : `${step.note} → ${pitchName(step.midi)}`} · gate ${format(Math.max(0, step.gateEnd - step.start))} beats${step.fx ? ` · fx ${step.fx}` : ''}${step.start >= model.beats ? ' · outside musical end' : ''}`;
     onReveal(step.pointer); trackerKey = ''; renderTracker(); schedule();
   }
 
   function updateDetail() {
     const track = selectedTrack(), occurrence = selectedOccurrence();
     detail.hidden = !track;
-    title.textContent = track ? `${track.id} / ${occurrence?.name ?? 'No ordered pattern'}` : '';
+    title.textContent = track ? `${track.id} / ${occurrence?.label ?? 'No ordered pattern'}` : '';
     occurrenceInput.value = String((occurrence?.index ?? 0) + 1);
     occurrenceInput.max = String(track?.occurrences.length || 1);
     occurrenceInput.disabled = !occurrence;
@@ -225,11 +228,11 @@ export function createScoreView(root, { onStateChange = () => {}, onReveal = () 
       if (!steps.length) trackerSpace.append(el('div', 'sv-no-steps', 'No steps in this occurrence.'));
       for (let i = first; i < last; i++) {
         const step = steps[i];
-        const row = el('button', `sv-step${step.rest ? ' sv-rest' : ''}${step.start >= model.beats ? ' sv-outside' : ''}`);
+        const row = el('button', `sv-step${step.rest ? ' sv-rest' : ''}${step.start >= model.beats ? ' sv-outside' : ''}${step.fx ? ' sv-has-fx' : ''}`);
         row.type = 'button'; row.style.top = `${i * ROW}px`; row.dataset.index = String(i);
         row.setAttribute('aria-pressed', String(state.selectedStep === i));
-        row.title = `${step.pointer} · click to reveal JSON`;
-        const fields = [String(i + 1).padStart(3, '0'), barBeat(step.start), step.rest ? '· REST' : `${step.note} → ${pitchName(step.midi)}`, format(step.duration), `${Math.round(step.gate * 100)}%`, step.rest ? '—' : `${Math.round(step.velocity * 100)}%`];
+        row.title = `${step.pointer}${step.fx ? ` · fx ${step.fx}` : ''} · click to reveal JSON`;
+        const fields = [String(i + 1).padStart(3, '0'), barBeat(step.start), step.rest ? '· REST' : `${step.note} → ${pitchName(step.midi)}${step.fx ? ' ✦' : ''}`, format(step.duration), `${Math.round(step.gate * 100)}%`, step.rest ? '—' : `${Math.round(step.velocity * 100)}%`];
         fields.forEach(text => row.append(el('span', '', text)));
         // Delegation below avoids accumulating listeners when rows are recycled.
         trackerSpace.append(row);
@@ -302,7 +305,7 @@ export function createScoreView(root, { onStateChange = () => {}, onReveal = () 
         if (to - from > 25) {
           context.save(); context.beginPath(); context.rect(from + 3, 0, Math.max(0, to - from - 5), 21); context.clip();
           context.fillStyle = selected && state.occurrenceIndex === i ? accent : ink;
-          context.fillText(`${i + 1} ${occurrence.name}`, from + 5, 14); context.restore();
+          context.fillText(`${i + 1} ${occurrence.label}`, from + 5, 14); context.restore();
         }
       }
       start = firstVisible(track.steps, leftBeat);

@@ -22,7 +22,8 @@ you hear is the patch exactly as it renders.
      allow it for the site; Safari does not support it.
    - **Computer keys** (on by default): `A S D F G H J K L ; '` are white keys from
      C, `W E T Y U O P` the black keys. `Z` / `X` move down / up an octave, `C` / `V`
-     lower / raise velocity. Keys are ignored while typing in a text field; a held
+     lower / raise velocity. Keys are ignored while typing in a text field or while
+     the score's pattern editor grid has focus (`[data-keyboard-owner]`); a held
      key always stops when released, wherever focus has moved. Keys work in the
      main window and in a popped-out monitor window.
 
@@ -40,6 +41,38 @@ Fixed sizes of 20–80 ms are also offered. Live playback without live input kee
 its 100 ms queue. On top of the buffer comes the browser's own output latency
 (often 10–40 ms, more with Bluetooth audio). In headless Chromium on the
 development machine, Auto settles at 60 ms with the Lantern Duel example playing.
+
+## MIDI CC mapping
+
+Knobs and faders on a MIDI controller can move rack controls, like the M8's
+MIDI mapping view. Mappings are saved in the project (`_ui.midi_map`, see
+[score-format.md](score-format.md#midi-cc-mappings)); they never change how the
+project renders.
+
+1. Press **Connect MIDI** (above). CCs are received from every input and channel.
+2. In the rack, press **MIDI learn**, click a dial (or a macro's knob or name)
+   — it flashes yellow — and move a control on the controller. The first CC
+   received is mapped to that parameter, with a default range: a macro's knob
+   range; two octaves either side of the current value for frequency/time
+   controls; the control's own range otherwise (−1..1 for signal-level inputs).
+   Mapped dials show a `CC74`-style badge. Press **MIDI learn** again to stop.
+3. Moving the control then moves the rack control exactly as a drag does: the
+   dial follows and the live synth previews the value (at most once per 16 ms),
+   and the value is committed to the project once the controller has been idle
+   for 300 ms. CC 0 gives `min` and CC 127 `max`; frequency and time controls
+   sweep geometrically when both ends are positive, others linearly; integer
+   controls round and every value is clamped to the control's range.
+4. The rack's **MIDI map** list shows every mapping: CC, channel (any by
+   default; choose 1–16 to restrict it), target, editable **min**/**max** (swap
+   them to invert) and **Remove**.
+
+Like the M8, a parameter has at most one mapping (learning it again replaces
+it), but one CC can drive several parameters; macros (see
+[rack-visualisation.md](rack-visualisation.md#patching-aids)) drive several
+inputs from one knob. At most 128 mappings. A mapping whose node or parameter
+no longer exists is kept but ignored. CC 64 (sustain) and 120–127 (channel
+mode) keep their meanings and cannot be mapped; output gain is not mappable.
+MIDI is ignored while there are unapplied JSON source edits.
 
 ## Recording
 
@@ -84,7 +117,10 @@ the same as live playback. It works on the static site and with the native
 - `static/live-input.js`: MIDI message parsing, the mono voice, the recorder, take
   conversion to score steps and MIDI files. No DOM; tested with `node --test`.
 - `static/live-input-ui.js`: the strip, Web MIDI and key handling. It listens for
-  keys in whichever window holds the monitor pane.
+  keys in whichever window holds the monitor pane. CC events (other than
+  sustain and channel mode messages) go to `onControlChange`.
+- `static/midi-map.js`: the MIDI learn / CC controller (throttled preview,
+  idle commit); the mapping edits and CC scaling are in `rack-model.js`.
 - `transport-ui.js` / `live-client.js`: `setInput({enabled, ahead})` turns monitor
   mode and the short queue on; `setVoices({track: voice})` sends keyboard state.
   The latest voices ride on the next engine read. Reads top the queue back up to
@@ -93,7 +129,9 @@ the same as live playback. It works on the static site and with the native
 - Engine: `Stream.SetVoices` and `Stream.ReadFree` (see
   [live-engine.md](live-engine.md#live-input)).
 
-Checks: `node --test internal/workbench/static/live-input.test.mjs`, the engine and
+Checks: `node --test internal/workbench/static/live-input.test.mjs` (and
+`midi-map.test.mjs`, `rack-patching.test.mjs`), the engine and
 bridge Go tests, and `internal/workbench/live-input.browser.mjs` against a running
 workbench (a fake Web MIDI device and the computer keys play, record and write
-takes, including from a popped-out monitor pane).
+takes, including from a popped-out monitor pane); `internal/workbench/rack-aids.browser.mjs`
+covers MIDI learn and CC moves with a fake controller.

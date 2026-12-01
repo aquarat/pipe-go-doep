@@ -55,7 +55,12 @@ timeouts/fatal errors terminate that worker, and a later play starts a fresh one
   grain returns to it when the drag ends). Turning it
   off returns to idle. Call it from the enabling gesture so audio may start.
 - `setVoices({track: {mute, active, note, velocity, retrigger}})`: the latest
-  keyboard state rides on the next `read`. A retrigger stays set until a read
+  keyboard state rides on the next `read`. The transport UI merges its track
+  mute/solo into this map (`mergeVoices` in `track-mix.js`): a muted track's
+  voice gets `mute: true`, live input keeps its own voice fields, so a key played
+  on a muted track still sounds. A mute change therefore takes effect on the
+  first read after it, with no seek or reopen, in play and monitor mode alike
+  (audio already queued, at most about 100 ms, plays out first). A retrigger stays set until a read
   carries it; it is then cleared so a resend after a worker restart cannot replay
   the note-on.
 - `wake()`: restarts monitor mode after an error or a suspended AudioContext;

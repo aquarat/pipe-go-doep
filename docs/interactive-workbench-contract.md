@@ -23,6 +23,20 @@ pointer capture before invoking a callback that may rebuild it. During a drag,
 updates are local; callbacks happen on release or keyboard action. Click without
 drag invokes precise reveal. Shift enables fine adjustment; Escape cancels.
 
+Patching aids (2026-12-01):
+
+- `onEditProject({project, message})`: commit a structural candidate built by
+  `rack-model.js` (add/remove module or cable, cable trim, macro, MIDI map edit).
+  The coordinator validates it with the engine, keeps the current
+  `_ui.tree_expanded`, commits, shows `message` and returns `Promise<boolean>`.
+- `onLearnParameter({nodeIndex, name, node} | null)`: arm (or disarm) MIDI learn
+  for a control. The coordinator arms its MIDI mapper and calls
+  `rack.setMidiLearn(target | null)`.
+- `rack.showParameters([{nodeIndex, name, value}])` moves dials and macro knobs
+  without callbacks (MIDI CC preview); the coordinator previews audio through
+  the same `transport.previewProject(editParameter(...))` path as a dial drag
+  and commits through `editParameter` when the CCs go idle.
+
 ## Pure edit/model module
 
 New `rack-model.js` exports:
@@ -40,6 +54,14 @@ New `rack-model.js` exports:
   not dependency nodes). Reject occupied targets and cycles rather than swapping
   other wires. Handles source fan-out by connection index. Existing non-selected
   connections are unchanged.
+
+Patching aids add `portSignal`, `cableSignal`, `connectionTrim`/`trimText`,
+`setConnectionTrim`, `addConnection`, `removeConnection`, `addModule`
+(`{project, id, index, routes}`), `proposeAutoRoutes`, `removeModule`,
+`macroNodes`, `macroRange`, `macroTrim`, `addMacro`, `addMacroTarget`,
+`freeInputs`, and for `_ui.midi_map` `midiMappings`, `matchMappings`,
+`learnMapping`, `removeMapping`, `updateMapping`, `defaultMappingRange` and
+`ccToValue`. All return candidates or throw; none mutate the draft.
 
 Sample rate is 8000..96000; model specs mirror DSP. Numeric bounds/steps are for
 control editing; waveform/gain/time interaction should be musically useful rather

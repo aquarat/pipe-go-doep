@@ -11,7 +11,7 @@ import (
 )
 
 func TestExampleMetadataDoesNotAffectRender(t *testing.T) {
-	for _, name := range []string{"lantern-duel", "neon-dojo"} {
+	for _, name := range []string{"lantern-duel", "neon-dojo", "tidepool-chains"} {
 		t.Run(name, func(t *testing.T) {
 			b, err := os.ReadFile("../../examples/" + name + ".json")
 			if err != nil {

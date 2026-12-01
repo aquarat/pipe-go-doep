@@ -6,7 +6,7 @@ import (
 )
 
 func TestCloneEveryModuleExactAndIndependent(t *testing.T) {
-	for _, kind := range []string{"constant", "sine", "pulse", "triangle", "saw", "wavetable", "noise", "adsr", "vca", "mixer", "pan", "lowpass", "delay", "drive", "bitcrush"} {
+	for _, kind := range []string{"constant", "sine", "pulse", "triangle", "saw", "wavetable", "noise", "adsr", "vca", "mixer", "pan", "lowpass", "delay", "drive", "bitcrush", "table", "lfo", "ahd"} {
 		t.Run(kind, func(t *testing.T) {
 			m, err := New(kind, nil, 8000, 12345)
 			if err != nil {

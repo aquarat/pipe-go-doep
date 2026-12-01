@@ -17,7 +17,9 @@ WAV playback because browsers require a secure context for AudioWorklet.
    track, with piano-roll pitches/durations and tracker-style event detail. Rests
    occupy time; gate controls audible note duration. The visual playback cursor
    follows the selected transport. Drag the beat ruler to scrub or use its arrow,
-   Home and End keys to seek.
+   Home and End keys to seek. Below it, the **pattern editor** edits steps and the
+   order from the keyboard (see
+   [score-visualisation.md](score-visualisation.md#pattern-editor)).
 3. **Patch / virtual rack**: module faceplates, functional icons, named jacks and
    actual cable routing. Controls display configured values/defaults. Mixer
    channels show their gains and summed routing. Drag controls vertically to edit
@@ -52,6 +54,26 @@ marked PATCHED edit the stored base/default value; a connected cable still suppl
 their effective signal during synthesis. Static controls (for example ADSR times
 and mixer channel gains) update the live module as well as the next WAV render.
 
+## Undo and redo
+
+Every project change is undoable: pattern editor edits, rack controls and cables,
+oscilloscope probes, tempo, JSON tree fields, applied JSON source and written
+takes. **↶ Undo** / **↷ Redo** in the toolbar, or Ctrl/⌘+Z, Ctrl/⌘+Shift+Z and
+Ctrl+Y (also in popped-out pane and module windows). Inside text fields those keys keep their
+native text undo. The button tooltips name the step (`Undo tempo change`).
+
+The history (`static/history.js`) keeps whole-project snapshots: up to 200 steps
+and 16 M characters, dropping the oldest. Changes are recorded where every edit
+path meets, `syncProject` in `app.js`, so new edit paths are covered without extra
+work; they may set `historyNote = {label, coalesce}` first. Arrow-key presses on
+one rack control within 1.2 s coalesce into one step (a knob drag already commits
+once). Tree expansion is navigation, not an edit: it is not recorded and is kept
+across undo. Opening or loading a project starts a new history; history is not
+saved. Undo is refused while unapplied source edits are pending (apply or reset
+them first). Undo waits for pattern-editor edits already typed and being
+validated, so it undoes the latest of them. Undo restores a state that was already accepted, so it is applied
+without another synth check; live playback follows it as with any edit.
+
 ## Live playback and navigation
 
 Choose **Live synth** and press **Play**. Audio begins after a short buffer is
@@ -77,12 +99,56 @@ the current position. Audio underruns are reported in the transport status.
 The live stream uses a separate worker from WAV export. Detached panes control the
 same transport; opening a different project stops and releases the old live engine.
 
+## Track mute and solo
+
+Below the loop controls, each score track has an **M** (mute) and **S** (solo)
+button. A muted track's score notes are silent; while any track is soloed, every
+track that is not soloed is muted (as on the M8; a track both muted and soloed
+stays muted). Changes reach the live synth on its next read, while playing or in
+live-input monitor mode, without seeking. Live keys always sound, even on a muted
+track; the live-played track's score is silenced while live input is on whatever
+its mute button says. Mutes are view state: they are saved per project in this
+browser with the transport preferences, not in the score, and do not change the
+exported WAV unless you ask (below).
+
+## Render options
+
+**Render options** next to **Render audio** shapes the export:
+
+- **Loop range only** renders the transport's loop start–end beats. The range is
+  warmed up silently from beat 0, so it sounds exactly as in the whole song.
+- **Repeats** plays the range (or the whole song) that many times, with echoes and
+  envelopes carrying on across passes; the tail follows once.
+- **Apply track mutes** (on by default) renders with the current mute/solo.
+- **Render stems (.zip)** renders one WAV per unmuted track, each with every other
+  track muted and the same range and repeats, and downloads them as one ZIP
+  (stored, no compression library). Sounds not driven by a track appear in every
+  stem.
+
+A render with mutes is labelled wherever the WAV is offered: the monitor reads
+"Rendered · melody, bass muted · ready to play", the status line and the
+transport's Rendered WAV source say the same, and the download name ends in
+`-muted`. It keeps the score's timeline, so it still plays through the transport
+in time with the score (useful for comparing against the live mix); untick
+**Apply track mutes** for a full mix. A render with a range or repeats has its own timeline: it plays in the WAV player
+under the waveform but not through the transport in time with the score. The
+download name records the options (`-beats-4-8-x2-muted`). The CLI has the same
+options: see the README.
+
 ## Live keyboard input
 
 Below the transport, **Play live** lets a MIDI keyboard or the computer keyboard
 play one score track's voice through the patch, with the transport stopped or
 playing, and **Record** captures takes to write into the track or save as `.mid`.
 See [live-input.md](live-input.md).
+
+## Live mode
+
+Below live input, the **clip launcher** turns on live mode: each track plays a
+looping pattern or its order from a row, switched by cues that fire at the end
+of the pattern, on a beat grid or at once, like the Dirtywave M8's live mode.
+Its grid has a column per track and a row per pattern, with scene (row) and
+stop buttons. See [live-mode.md](live-mode.md).
 
 Select an existing cable and drag an endpoint to a matching input/output jack.
 Source fan-out is preserved: the selected connection is the one being reconnected.
@@ -128,7 +194,7 @@ this site and try again.
 | Pane visibility | Browser storage keyed by UUID | No |
 | Popped-out panes/modules and window geometry | Browser storage keyed by UUID (`windows`) | No |
 | Score/rack view preferences | Browser storage keyed by UUID | No |
-| Transport source, scrub audition, loop range | Browser storage keyed by UUID | No |
+| Transport source, scrub audition, loop range, track mute/solo | Browser storage keyed by UUID | No |
 | Current project and pending source draft | Browser storage keyed by UUID | Only applied project |
 | Rendered WAV | Browser memory until downloaded | Separate WAV download |
 
@@ -177,6 +243,12 @@ node --test internal/workbench/workbench.browser.mjs
 node --test internal/workbench/live.browser.mjs
 # And live keyboard input, recording and takes (fake MIDI device):
 node --test internal/workbench/live-input.browser.mjs
+# And live mode: cues on read payloads, state flipping at the boundary:
+node --test internal/workbench/clip-launcher.browser.mjs
+# And the pattern editor with undo/redo across score, rack, tempo and source:
+node --test internal/workbench/score-editor.browser.mjs
+# And track mute/solo during playback and render options / stems:
+node --test internal/workbench/transport-mix.browser.mjs
 ```
 
 It checks project isolation, immediate-reload pane persistence, JSON tree export,

@@ -49,8 +49,40 @@ type Document struct {
 // TreeExpanded contains JSON Pointers; the empty string identifies the root.
 // Missing paths (including when UIState is absent) are collapsed by default.
 type UIState struct {
-	TreeExpanded []string    `json:"tree_expanded,omitempty"`
-	Scope        *ScopeState `json:"scope,omitempty"`
+	TreeExpanded []string      `json:"tree_expanded,omitempty"`
+	Scope        *ScopeState   `json:"scope,omitempty"`
+	MidiMap      []MidiMapping `json:"midi_map,omitempty"`
+}
+
+// MaxMidiMappings matches the M8's 128 mappings per song.
+const MaxMidiMappings = 128
+
+// MidiMapping maps a MIDI CC (on Channel, or any channel when nil) onto a node
+// parameter, scaling 0..127 to Min..Max (Min > Max inverts). Like scope
+// probes, mappings may name nodes or parameters that do not exist.
+type MidiMapping struct {
+	CC      int     `json:"cc"`
+	Channel *int    `json:"channel,omitempty"`
+	Node    string  `json:"node"`
+	Param   string  `json:"param"`
+	Min     float64 `json:"min"`
+	Max     float64 `json:"max"`
+}
+
+func (m MidiMapping) validate() error {
+	if m.CC < 0 || m.CC > 127 {
+		return fmt.Errorf("cc must be in 0..127")
+	}
+	if m.Channel != nil && (*m.Channel < 0 || *m.Channel > 15) {
+		return fmt.Errorf("channel must be in 0..15 or omitted for any channel")
+	}
+	if !identifier.MatchString(m.Node) || !identifier.MatchString(m.Param) {
+		return fmt.Errorf("node and param must be identifiers")
+	}
+	if !bounded(m.Min, -1e9, 1e9) || !bounded(m.Max, -1e9, 1e9) {
+		return fmt.Errorf("min and max must be finite and in -1e9..1e9")
+	}
+	return nil
 }
 
 // ScopeChannels lists the oscilloscope inputs in display order.
@@ -124,8 +156,9 @@ func (s *ScopeState) validate() error {
 type Track struct {
 	ID        string            `json:"id"`
 	Patterns  map[string][]Step `json:"patterns"`
-	Order     []string          `json:"order"`
+	Order     []OrderEntry      `json:"order"`
 	Transpose int               `json:"transpose"`
+	Groove    *Groove           `json:"groove,omitempty"`
 }
 
 type Step struct {
@@ -133,6 +166,7 @@ type Step struct {
 	Beats    float64  `json:"beats"`
 	Velocity *float64 `json:"velocity,omitempty"`
 	Gate     *float64 `json:"gate,omitempty"`
+	FX       *StepFX  `json:"fx,omitempty"`
 }
 
 type Node struct {
@@ -140,11 +174,59 @@ type Node struct {
 	Type   string             `json:"type"`
 	Params map[string]float64 `json:"params,omitempty"`
 	Track  string             `json:"track,omitempty"`
+	Rows   []Row              `json:"rows,omitempty"` // table nodes only
 }
 
+// MaxRows bounds a table node's rows (an M8-style instrument table).
+const MaxRows = 16
+
+// Row is one table step: a semitone offset and a level, default 1 when omitted.
+type Row struct {
+	Transpose int      `json:"transpose,omitempty"`
+	Level     *float64 `json:"level,omitempty"`
+}
+
+// validateRows checks the table-only rows field; nil is valid for every type.
+func (n Node) validateRows() error {
+	if n.Rows == nil {
+		return nil
+	}
+	if n.Type != "table" {
+		return fmt.Errorf("only table nodes accept rows (node %q)", n.ID)
+	}
+	if len(n.Rows) < 1 || len(n.Rows) > MaxRows {
+		return fmt.Errorf("table node %q needs 1..%d rows", n.ID, MaxRows)
+	}
+	for i, r := range n.Rows {
+		if r.Transpose < -48 || r.Transpose > 48 || (r.Level != nil && !bounded(*r.Level, 0, 1)) {
+			return fmt.Errorf("table node %q row %d: transpose must be -48..48 and level finite 0..1", n.ID, i)
+		}
+	}
+	return nil
+}
+
+// Connection is a patch cable. The input receives source × Scale + Offset
+// (a CV trim); nil means the defaults 1 and 0, and is omitted when saved.
 type Connection struct {
-	From string `json:"from"`
-	To   string `json:"to"`
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Scale  *float64 `json:"scale,omitempty"`
+	Offset *float64 `json:"offset,omitempty"`
+}
+
+// MaxTrim bounds connection scale and offset.
+const MaxTrim = 1e6
+
+// Trim returns the cable's scale and offset with defaults applied.
+func (c Connection) Trim() (scale, offset float64) {
+	scale = 1
+	if c.Scale != nil {
+		scale = *c.Scale
+	}
+	if c.Offset != nil {
+		offset = *c.Offset
+	}
+	return scale, offset
 }
 
 type Output struct {
@@ -153,12 +235,15 @@ type Output struct {
 	Gain  float64 `json:"gain"`
 }
 
-// Event uses absolute sample indices; End is exclusive.
+// Event uses absolute sample indices; End is exclusive. FX, when non-nil,
+// makes the pitch vary per sample (see PitchAt); retrigger hits of one step
+// share one FX value. Events and their FX are immutable once compiled.
 type Event struct {
 	Start     int64
 	End       int64
 	Frequency float64
 	Velocity  float64
+	FX        *PitchFX
 }
 
 // Parse decodes exactly one JSON object and validates it. The byte cap also
@@ -263,6 +348,14 @@ func (d *Document) Validate() error {
 				return err
 			}
 		}
+		if len(d.UI.MidiMap) > MaxMidiMappings {
+			return fmt.Errorf("_ui.midi_map exceeds %d mappings", MaxMidiMappings)
+		}
+		for i, m := range d.UI.MidiMap {
+			if err := m.validate(); err != nil {
+				return fmt.Errorf("_ui.midi_map[%d]: %w", i, err)
+			}
+		}
 	}
 	if len(d.Title) > 1024 {
 		return fmt.Errorf("title exceeds 1024 bytes")
@@ -303,12 +396,21 @@ func (d *Document) Validate() error {
 		if len(t.Patterns) == 0 || len(t.Order) == 0 || patterns > MaxPatterns || orders > MaxOrderEntries {
 			return fmt.Errorf("track %q requires patterns and order; document limits are %d patterns and %d order entries", t.ID, MaxPatterns, MaxOrderEntries)
 		}
+		if t.Groove != nil {
+			if err := t.Groove.validate(); err != nil {
+				return fmt.Errorf("track %q %w", t.ID, err)
+			}
+		}
+		// Potential events per pattern (retrigger hits count) and its written
+		// pitch range, for chain-transpose checks without re-scanning steps.
 		noteCounts := make(map[string]int, len(t.Patterns))
+		lowest, highest := make(map[string]int, len(t.Patterns)), make(map[string]int, len(t.Patterns))
 		for name, pattern := range t.Patterns {
 			steps += len(pattern)
 			if !identifier.MatchString(name) || len(pattern) == 0 || steps > MaxSteps {
 				return fmt.Errorf("track %q invalid/empty pattern %q or document exceeds %d stored steps", t.ID, name, MaxSteps)
 			}
+			lowest[name], highest[name] = 127, 0
 			for i, s := range pattern {
 				if !bounded(s.Beats, 0.000001, 5000) {
 					return fmt.Errorf("track %q pattern %q step %d beats must be finite and in 0.000001..5000", t.ID, name, i)
@@ -319,23 +421,36 @@ func (d *Document) Validate() error {
 				if s.Gate != nil && !bounded(*s.Gate, 0, 1) {
 					return fmt.Errorf("track %q pattern %q step %d gate must be in 0..1", t.ID, name, i)
 				}
+				if s.FX != nil {
+					if err := s.FX.validate(s.Beats); err != nil {
+						return fmt.Errorf("track %q pattern %q step %d %w", t.ID, name, i, err)
+					}
+				}
 				if s.Note != "." {
-					if _, err := noteNumber(s.Note, t.Transpose); err != nil {
+					n, err := noteNumber(s.Note, t.Transpose)
+					if err != nil {
 						return fmt.Errorf("track %q pattern %q step %d: %w", t.ID, name, i, err)
 					}
-					noteCounts[name]++
+					lowest[name], highest[name] = min(lowest[name], n), max(highest[name], n)
+					noteCounts[name] += s.FX.hits()
 				}
 			}
 		}
-		for _, name := range t.Order {
-			pattern, ok := t.Patterns[name]
+		for i, entry := range t.Order {
+			pattern, ok := t.Patterns[entry.Pattern]
 			if !ok {
-				return fmt.Errorf("track %q order references missing pattern %q", t.ID, name)
+				return fmt.Errorf("track %q order references missing pattern %q", t.ID, entry.Pattern)
+			}
+			if entry.Transpose < -MaxChainTranspose || entry.Transpose > MaxChainTranspose {
+				return fmt.Errorf("track %q order entry %d transpose must be in -%d..%d", t.ID, i, MaxChainTranspose, MaxChainTranspose)
+			}
+			if noteCounts[entry.Pattern] > 0 && (lowest[entry.Pattern]+entry.Transpose < 0 || highest[entry.Pattern]+entry.Transpose > 127) {
+				return fmt.Errorf("track %q order entry %d transposes pattern %q by %d, putting a pitch outside MIDI 0..127", t.ID, i, entry.Pattern, entry.Transpose)
 			}
 			expanded += len(pattern)
-			events += noteCounts[name]
+			events += noteCounts[entry.Pattern]
 			if expanded > MaxExpandedSteps || events > MaxEvents {
-				return fmt.Errorf("order repetition exceeds document limits of %d expanded steps or %d note events", MaxExpandedSteps, MaxEvents)
+				return fmt.Errorf("order repetition exceeds document limits of %d expanded steps or %d note events (retrigger hits count as events)", MaxExpandedSteps, MaxEvents)
 			}
 		}
 	}
@@ -352,6 +467,9 @@ func (d *Document) Validate() error {
 			if !identifier.MatchString(name) || !bounded(value, -1e9, 1e9) {
 				return fmt.Errorf("node %q parameter %q must have a valid name and finite value in -1e9..1e9", n.ID, name)
 			}
+		}
+		if err := n.validateRows(); err != nil {
+			return err
 		}
 		if n.Type == "sequence" {
 			if !tracks[n.Track] || len(n.Params) != 0 {
@@ -379,6 +497,9 @@ func (d *Document) Validate() error {
 		if inputs[c.To] {
 			return fmt.Errorf("multiple connections to input %q", c.To)
 		}
+		if (c.Scale != nil && !bounded(*c.Scale, -MaxTrim, MaxTrim)) || (c.Offset != nil && !bounded(*c.Offset, -MaxTrim, MaxTrim)) {
+			return fmt.Errorf("connection %s -> %s scale and offset must be finite and in -1e6..1e6", c.From, c.To)
+		}
 		inputs[c.To] = true
 	}
 	if err := checkRef(d.Output.Left); err != nil {
@@ -387,66 +508,31 @@ func (d *Document) Validate() error {
 	return checkRef(d.Output.Right)
 }
 
-// CompileTrack schedules the explicitly ordered patterns. Each boundary is
-// rounded from its absolute beat position, never from a rounded step length.
-// Emitted onsets must be at least two samples apart so one-sample trigger pulses
-// have a low sample between them for rising-edge ADSR/reset inputs.
-func (d *Document) CompileTrack(id string) ([]Event, error) {
-	if err := d.Validate(); err != nil {
-		return nil, err
-	}
-	var track *Track
-	for i := range d.Tracks {
-		if d.Tracks[i].ID == id {
-			track = &d.Tracks[i]
-			break
-		}
-	}
-	if track == nil {
-		return nil, fmt.Errorf("unknown track %q", id)
-	}
+// BeatSample is the sample index of an (unwarped) beat, rounded exactly as
+// compiled score events are, so render ranges and loops start on the same
+// sample as a note written at that beat.
+func (d *Document) BeatSample(beat float64) int64 {
 	samplesPerBeat := 60 / d.BPM * float64(d.SampleRate)
-	endSample := int64(math.Round(d.Beats * samplesPerBeat))
-	result := make([]Event, 0)
-	beat, compensation := 0.0, 0.0
-	for _, name := range track.Order {
-		for _, step := range track.Patterns[name] {
-			if beat >= d.Beats {
-				return result, nil
-			}
-			startBeat := beat
-			// Compensated summation prevents repeated fractional beats from
-			// accumulating avoidable floating-point error across long orders.
-			y := step.Beats - compensation
-			next := beat + y
-			compensation = (next - beat) - y
-			beat = next
-			if step.Note == "." {
-				continue
-			}
-			gate, velocity := 0.85, 1.0
-			if step.Gate != nil {
-				gate = *step.Gate
-			}
-			if step.Velocity != nil {
-				velocity = *step.Velocity
-			}
-			start := int64(math.Round(startBeat * samplesPerBeat))
-			endBeat := math.Min(startBeat+step.Beats*gate, beat)
-			if gate == 1 {
-				// Share the exact compensated boundary with the next onset.
-				endBeat = beat
-			}
-			end := min(int64(math.Round(endBeat*samplesPerBeat)), endSample)
-			if end <= start {
-				continue
-			}
-			if len(result) > 0 && start-result[len(result)-1].Start < 2 {
-				return nil, fmt.Errorf("track %q note onsets at samples %d and %d must be at least 2 samples apart for distinct triggers; lengthen steps, add a rest, or increase sample_rate", id, result[len(result)-1].Start, start)
-			}
-			note, _ := noteNumber(step.Note, track.Transpose) // Validated above.
-			result = append(result, Event{Start: start, End: end, Frequency: 440 * math.Exp2(float64(note-69)/12), Velocity: velocity})
-		}
+	return int64(math.Round(beat * samplesPerBeat))
+}
+
+// pitchFX compiles a step's pitch effects, or returns nil when it has none.
+// SlideFrom is filled in by the caller, which knows the previous event.
+func (d *Document) pitchFX(fx *StepFX, origin int64, samplesPerBeat float64) *PitchFX {
+	slide, depth := value(fx.Slide, 0), value(fx.VibratoDepth, 0)
+	if len(fx.Arp) == 0 && slide == 0 && depth == 0 {
+		return nil
 	}
-	return result, nil
+	p := &PitchFX{Origin: origin, SlideSamples: slide * samplesPerBeat, VibratoDepth: depth}
+	if depth > 0 {
+		p.VibratoRate = 2 * math.Pi * value(fx.VibratoRate, DefaultVibratoRate) / float64(d.SampleRate)
+	}
+	if len(fx.Arp) > 0 {
+		p.Arp = make([]float64, len(fx.Arp))
+		for i, o := range fx.Arp {
+			p.Arp[i] = math.Exp2(float64(o) / 12)
+		}
+		p.ArpSamples = value(fx.ArpSpeed, DefaultArpSpeed) * samplesPerBeat
+	}
+	return p
 }

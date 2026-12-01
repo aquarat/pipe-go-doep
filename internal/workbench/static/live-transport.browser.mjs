@@ -194,7 +194,7 @@ test('in-flight old worker replies cannot move a newer seek or survive pause/des
   assert.equal(await page.evaluate(() => pendingSeek), false);
 });
 
-for (const name of ['lantern-duel', 'neon-dojo']) {
+for (const name of ['lantern-duel', 'neon-dojo', 'tidepool-chains']) {
   test(`${name} bundled patch sustains real-time refill and bounded queue across checkpoints`, async t => {
     const project = JSON.parse(await readFile(new URL(`examples/${name}.json`, root), 'utf8'));
     const { page } = await setup(t, { project });
