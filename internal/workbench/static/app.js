@@ -7,6 +7,8 @@ import { normalizeLayout, setWindow, restoreQueue, pruneLayout } from './workspa
 import { MODULES } from './rack-model.js';
 import { synthRequest, runtime } from './render-client.js';
 import { createTransportUI } from './transport-ui.js';
+import { createLiveInputUI } from './live-input-ui.js';
+import { applyTake } from './live-input.js';
 import { createScopeView } from './scope-view.js';
 import { probeList, probeLabels, scopeState, setProbe, setScopeMode } from './scope-model.js';
 import { materializeDefaults, editParameter, reconnectProject } from './rack-model.js';
@@ -26,7 +28,7 @@ let project = null, browserState = {}, sourceDirty = false, sourceDraft = '';
 let currentSignature = '';
 let wavURL = null, wavePeaks = null, rendered = null, busy = false, requestSerial = 0;
 let loadSerial = 0;
-let revision = 0, paneWindows = null, transport = null;
+let revision = 0, paneWindows = null, transport = null, liveInput = null;
 // Pop-out layout of the open project; pendingWindows are saved windows the
 // browser has not yet allowed us to reopen.
 let layout = normalizeLayout(), pendingWindows = [], layoutSuspended = false, layoutTimer;
@@ -263,6 +265,27 @@ transport = createTransportUI($('transport'), {
   canPlay: () => !!project && allowVisualEdit(),
   renderedMatches: () => rendered?.id === project?.id && rendered.signature === currentSignature,
   onProbe: block => scopeView.push(block), onProbeReset: () => scopeView.reset(),
+  onPlayState: playing => liveInput?.transportPlaying(playing),
+});
+
+liveInput = createLiveInputUI($('live-input'), {
+  transport, available: window.isSecureContext && typeof AudioWorkletNode !== 'undefined',
+  onError: message => status(message, 'error'), onStatus: message => status(message, 'success'),
+  onDownload: bytes => downloadBlob(new Blob([bytes], { type: 'audio/midi' }), slug(project?.title) + '-take.mid'),
+  async onWriteTake(take) {
+    if (!project || !allowVisualEdit()) return;
+    const id = project.id, base = revision;
+    try {
+      const { project: candidate, pattern, previousOrder } = applyTake(project, take.track, take.steps, take.beats);
+      const response = await synthRequest('validate', candidate);
+      if (!response.ok) throw Error((await response.text()).trim());
+      if (project?.id !== id) return;
+      if (base !== revision || sourceDirty) { status('The project changed while checking the take. Write it again.', 'error'); return; }
+      candidate._ui = project._ui;
+      project = candidate; syncProject(); liveInput.takeWritten();
+      status(`Take written to ${take.track} as pattern ${pattern}, which is now its whole order. The earlier order was ${previousOrder.join(', ')}; those patterns are still in the track.`, 'success');
+    } catch (e) { if (project?.id === id) status(e.message, 'error'); }
+  },
 });
 
 function refreshPane(name) {
@@ -270,7 +293,7 @@ function refreshPane(name) {
   if (name === 'score') {
     scoreView.refreshLayout();
   }
-  if (name === 'monitor') { drawWave(); transport?.refresh(); }
+  if (name === 'monitor') { drawWave(); transport?.refresh(); liveInput?.refresh(); }
 }
 function setPane(name, open) {
   const pane = $(`${name}-pane`);
@@ -328,6 +351,7 @@ function syncProject({ redrawTree = true } = {}) {
   const ids = new Set(moduleIDs());
   for (const id of moduleWindows.ids()) if (!ids.has(id)) moduleWindows.dock(id);
   transport?.setProject(project, browserState.transport || {});
+  liveInput?.setProject(project);
   const scope = scopeState(project);
   transport?.setProbes(probeList(project));
   scopeView.setInputs({ ...scope, labels: probeLabels(project), unresolved: [] });
@@ -506,7 +530,7 @@ window.addEventListener('pagehide', event => {
   layoutSuspended = true;
   paneWindows?.dockAll(); moduleWindows.dockAll(); saveDraft();
   if (event.persisted) layoutSuspended = false;
-  if (event.persisted) transport?.pause(); else transport?.destroy();
+  if (event.persisted) transport?.pause(); else { liveInput?.destroy(); transport?.destroy(); }
 });
 
 (async () => {

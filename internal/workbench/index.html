@@ -56,6 +56,27 @@
           <span class="muted">Drag the position slider, waveform or score ruler. Rack changes are live; Render audio exports a WAV.</span>
         </div>
       </div>
+      <section id="live-input" class="live-input" aria-label="Live keyboard input">
+        <div class="live-input-row">
+          <label class="live-input-switch"><input id="input-enabled" type="checkbox" autocomplete="off"> Play live</label>
+          <label>Track <select id="input-track" autocomplete="off"></select></label>
+          <button id="input-midi" type="button" title="Use a MIDI keyboard connected to this computer">Connect MIDI</button>
+          <label title="A–K play a white-key octave, W E T Y U O P the black keys; Z / X change octave, C / V velocity"><input id="input-keys" type="checkbox" checked autocomplete="off"> Computer keys</label>
+          <output id="input-octave" aria-label="Computer keys octave and velocity"></output>
+          <output id="input-note" class="live-input-note" aria-label="Note playing">—</output>
+          <label title="Audio queued ahead of the speakers. Auto starts at 30 ms and adds 10 ms after each dropout, up to 100 ms.">Buffer <select id="input-buffer"><option value="auto" selected>Auto</option><option value="0.02">20 ms</option><option value="0.03">30 ms</option><option value="0.05">50 ms</option><option value="0.08">80 ms</option></select></label>
+        </div>
+        <div class="live-input-row">
+          <button id="record" type="button">● Record</button>
+          <label>Quantise <select id="record-quantise"><option value="0">Off</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option><option value="0.125">1/32</option></select></label>
+          <span id="record-state" role="status"></span>
+          <span class="spacer"></span>
+          <button id="take-write" type="button" title="Add the take to the track as a new pattern and play it in place of the track's current order">Write take to track</button>
+          <button id="take-midi" type="button">Download .mid</button>
+          <button id="take-discard" type="button">Discard</button>
+        </div>
+        <p class="muted live-input-help">The keyboard plays the chosen track's voice and silences that track's score. With the transport stopped the patch keeps running, so you can play while turning knobs. Press Play to play along; a take recorded while the transport plays keeps its place in the score.</p>
+      </section>
     </details>
 
     <details class="pane" id="score-pane" data-pane="score" open>

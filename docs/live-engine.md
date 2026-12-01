@@ -97,6 +97,38 @@ stored and node probes are reported unresolved. While probes are set, `read`
 also returns `channels`, `unresolved` and `probe`, a JS-owned `Float32Array` of
 `frames * channels.length` values copied out of Go memory like `body`.
 
+## Live input
+
+Live keyboard input ([live-input.md](live-input.md)) reaches the engine as one
+`Voice` per track: `{mute, active, note, velocity, retrigger}`. `SetVoices`
+validates the whole map (at most 32 voices; `note` a MIDI number, fractional with
+pitch bend, in −12..139; `velocity` 0..1) and replaces the previous one; an invalid
+map changes nothing. Before each block, the voices are pushed into every sequence
+node bound to that track:
+
+- `active`: the node outputs the live `freq` (`440·2^((note−69)/12)`, no track
+  transpose), `velocity` and a high `gate` instead of the score.
+- `retrigger`: `trigger` pulses for one frame at the start of the next block. A
+  retrigger with `active` false (a key pressed and released between two reads)
+  still holds the gate for 10 ms, so short taps are heard.
+- `mute`: the track's score notes are silent; its cursor still advances.
+
+`ReadFree(ctx, frames)` produces audio with every track's score silent, without
+moving the position, the sequence cursors or creating checkpoints, and without an
+end: this is monitor mode, used while the transport is stopped. Voices persist
+across reads, seeks and both kinds of update; a retrigger is consumed by the
+block that plays it.
+
+Any live state makes the running history non-canonical, like a parameter edit:
+no checkpoints are saved, and the next seek rebuilds the latest project from a
+canonical checkpoint or from zero, so seeking after live input is exact. Offline
+rendering never sees voices.
+
+The bridge's `read` payload takes two optional fields: `"free": true` uses
+`ReadFree` (`done` is then always false and `position` does not move), and
+`"voices": {...}` calls `SetVoices` before reading. Voices omitted from a read
+keep their previous state; `{}` releases all. A rejected payload changes nothing.
+
 ## Verification
 
 - `go test ./...`
@@ -109,5 +141,7 @@ checkpoint eviction and delay wraps, parameter ramps/retargeting without phase
 reset, atomic invalid updates, equivalent-time replacements, delay-memory caps,
 all DSP clone types, probe values against independently computed module
 inputs/outputs and pre-clamp bus values, probes across seeks and both update
-kinds, dangling probes, atomic invalid probe lists, zero added allocations, and
-the actual WASM bridge lifecycle/typed buffers including `probe`.
+kinds, dangling probes, atomic invalid probe lists, zero added allocations, live voices
+(override, mute, minimum gate for taps, free reads that leave the score and
+seeking exact, persistence across seeks and updates, atomic rejection), and
+the actual WASM bridge lifecycle/typed buffers including `probe` and live voices.

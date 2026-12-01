@@ -6,7 +6,7 @@ class LivePCMProcessor extends AudioWorkletProcessor {
     this.head = 0; this.count = 0; this.frames = 0; this.cursor = 0;
     this.epoch = -1; this.rate = sampleRate; this.capacity = sampleRate * .12;
     this.active = false; this.eof = false; this.started = false; this.starved = false;
-    this.consumed = 0; this.consumedBlocks = 0; this.position = 0; this.reportFrames = 0;
+    this.consumed = 0; this.consumedBlocks = 0; this.position = 0; this.reportFrames = 0; this.reportEvery = 512;
     this.fadeFrames = Math.max(1, Math.round(sampleRate * .005));
     this.fade = 0; this.tail = 0; this.lastL = 0; this.lastR = 0;
     this.tailL = 0; this.tailR = 0;
@@ -22,11 +22,13 @@ class LivePCMProcessor extends AudioWorkletProcessor {
       this.capacity = Math.ceil(this.rate * .12);
       this.position = data.position || 0;
       this.active = !!data.active; this.eof = false; this.started = false; this.starved = false;
+      this.reportEvery = data.reportFrames > 0 ? data.reportFrames : 512;
       this.fade = this.fadeFrames; this.tail = this.fadeFrames;
       this.tailL = this.lastL; this.tailR = this.lastR;
       this.report();
       return;
     }
+    if (data.type === 'config') { this.reportEvery = data.reportFrames > 0 ? data.reportFrames : 512; return; }
     if (data.epoch !== this.epoch) return;
     if (data.type === 'start') { this.active = true; this.report(); return; }
     if (data.type === 'eof') { this.eof = true; return; }
@@ -99,7 +101,7 @@ class LivePCMProcessor extends AudioWorkletProcessor {
       right[i] = this.lastR = Math.max(-1, Math.min(1, r));
     }
     this.reportFrames += left.length;
-    if (this.reportFrames >= 512 || underrun || ended) {
+    if (this.reportFrames >= this.reportEvery || underrun || ended) {
       this.reportFrames = 0;
       // No allocations or messages in the per-sample loop.
       if (this.active || ended || underrun) this.report({ underrun, ended });

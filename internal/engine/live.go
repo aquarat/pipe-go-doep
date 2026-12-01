@@ -51,6 +51,8 @@ type Stream struct {
 	resolved         []resolvedProbe
 	probeBuffer      []float32
 	probeFrames      int
+	voices           map[string]Voice
+	voicesPending    bool
 }
 
 func snapshotDocument(d *score.Document) (*score.Document, error) {
@@ -141,7 +143,11 @@ func (s *Stream) saveCheckpoint() {
 	s.checkpointBytes += n
 }
 
-func (s *Stream) tick() (float64, float64, error) {
+func (s *Stream) tick() (float64, float64, error) { return s.step(true) }
+
+// step produces one frame. advance moves the score position and may save a
+// checkpoint; free-running live input does neither.
+func (s *Stream) step(advance bool) (float64, float64, error) {
 	if r := s.ramp; r != nil {
 		r.step++
 		fraction := float64(r.step) / float64(r.frames)
@@ -163,8 +169,10 @@ func (s *Stream) tick() (float64, float64, error) {
 	if !finite(left) || !finite(right) {
 		return 0, 0, fmt.Errorf("non-finite output at frame %d", s.position)
 	}
-	s.position++
-	s.saveCheckpoint()
+	if advance {
+		s.position++
+		s.saveCheckpoint()
+	}
 	return left, right, nil
 }
 
@@ -176,6 +184,7 @@ func (s *Stream) Read(ctx context.Context, frames int) ([]float32, error) {
 		return nil, fmt.Errorf("frames must be in 1..%d", MaxBlockFrames)
 	}
 	s.probeFrames = 0
+	s.applyVoices(false)
 	if remaining := s.frames - s.position; int64(frames) > remaining {
 		frames = int(remaining)
 	}
@@ -280,6 +289,7 @@ func (s *Stream) Update(ctx context.Context, d *score.Document) error {
 		}
 		replacement.probes, replacement.probeBuffer = s.probes, s.probeBuffer
 		replacement.resolved = make([]resolvedProbe, len(s.probes))
+		replacement.voices, replacement.voicesPending = s.voices, s.voicesPending
 		*s = *replacement
 		s.resolveProbes()
 		return nil

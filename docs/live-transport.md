@@ -40,6 +40,34 @@ Invalid projects pause and report an error. Supplying a valid project and playin
 again recovers. Worker startup and operation deadlines are 30 and 90 seconds;
 timeouts/fatal errors terminate that worker, and a later play starts a fresh one.
 
+## Live input
+
+- `setInput({enabled, ahead, adaptive})`: while enabled, a stopped transport runs
+  the patch in **monitor** mode (free engine reads with the score silent, no
+  position change), and the queue is `ahead` seconds (0.02–0.1, default 0.03),
+  refilled below 70% in reads of at most 1024 frames, with the worklet reporting
+  progress every 128 frames. With `adaptive` (the default) each underrun adds
+  10 ms, up to 0.1 s; `state.inputAhead` is the current size. `onTime` is
+  limited to about 60 calls a second. Smaller reads were tried: with 256-frame
+  reads the adaptive queue reached its 100 ms ceiling and still underran in
+  headless Chromium, while 1024-frame reads settled at 60 ms.
+  Pause, stop, seeks and the end of the score return to monitor mode (a scrub
+  grain returns to it when the drag ends). Turning it
+  off returns to idle. Call it from the enabling gesture so audio may start.
+- `setVoices({track: {mute, active, note, velocity, retrigger}})`: the latest
+  keyboard state rides on the next `read`. A retrigger stays set until a read
+  carries it; it is then cleared so a resend after a worker restart cannot replay
+  the note-on.
+- `wake()`: restarts monitor mode after an error or a suspended AudioContext;
+  call it from a key or pointer gesture.
+- `audibleTime(at)`: in play mode, the transport seconds being heard at
+  `performance.now()` time `at`, from the last worklet report less the context's
+  output and base latency; otherwise the current position. Recording uses it.
+- `state.monitoring` is true in monitor mode; `playing` and `buffering` stay false
+  there and `onTime` does not move. Parameter edits preview in monitor mode as
+  they do while playing. A failure stops to idle rather than monitor, so it cannot
+  retry in a loop.
+
 ## Pipeline and bounds
 
 The classic dedicated `live-worker.js` loads `/static/wasm_exec.js` and

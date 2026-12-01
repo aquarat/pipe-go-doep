@@ -46,7 +46,7 @@ func Compile(d *score.Document) (*Patch, error) {
 			}
 			var events []score.Event
 			events, err = d.CompileTrack(n.Track)
-			m = &sequence{events: events, frequency: 440}
+			m = &sequence{events: events, frequency: 440, track: n.Track}
 		} else {
 			if n.Track != "" {
 				return nil, fmt.Errorf("node %q: only sequence nodes accept track", n.ID)
@@ -158,16 +158,34 @@ type sequence struct {
 	sample    int64
 	frequency float64
 	velocity  float64
+	track     string
+	// Live input (see Voice). free: the transport is stopped, so the score is
+	// silent and the cursor holds still. mute: this track's score is silent.
+	free, mute, liveActive, liveTrigger bool
+	liveHold                            int
+	liveFrequency, liveVelocity         float64
 }
 
 func (*sequence) Inputs() []dsp.Port { return nil }
 func (*sequence) Outputs() []string  { return []string{"freq", "gate", "velocity", "trigger"} }
 func (s *sequence) Tick(_ []float64, out []float64) {
-	for s.index < len(s.events) && s.events[s.index].End <= s.sample {
-		s.index++
+	if !s.free {
+		for s.index < len(s.events) && s.events[s.index].End <= s.sample {
+			s.index++
+		}
 	}
 	out[1], out[3] = 0, 0
-	if s.index < len(s.events) {
+	if s.liveActive || s.liveHold > 0 {
+		s.frequency, s.velocity = s.liveFrequency, s.liveVelocity
+		out[1] = 1
+		if s.liveTrigger {
+			out[3] = 1
+			s.liveTrigger = false
+		}
+		if s.liveHold > 0 {
+			s.liveHold--
+		}
+	} else if !s.free && !s.mute && s.index < len(s.events) {
 		e := s.events[s.index]
 		if s.sample >= e.Start && s.sample < e.End {
 			s.frequency = e.Frequency
@@ -180,7 +198,9 @@ func (s *sequence) Tick(_ []float64, out []float64) {
 	}
 	out[0] = s.frequency
 	out[2] = s.velocity
-	s.sample++
+	if !s.free {
+		s.sample++
+	}
 }
 
 // WriteDOT emits a portable Graphviz view of the patch, without needing Graphviz

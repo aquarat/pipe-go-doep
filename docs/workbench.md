@@ -77,6 +77,13 @@ the current position. Audio underruns are reported in the transport status.
 The live stream uses a separate worker from WAV export. Detached panes control the
 same transport; opening a different project stops and releases the old live engine.
 
+## Live keyboard input
+
+Below the transport, **Play live** lets a MIDI keyboard or the computer keyboard
+play one score track's voice through the patch, with the transport stopped or
+playing, and **Record** captures takes to write into the track or save as `.mid`.
+See [live-input.md](live-input.md).
+
 Select an existing cable and drag an endpoint to a matching input/output jack.
 Source fan-out is preserved: the selected connection is the one being reconnected.
 An invalid target, occupied input, cycle or cancelled drag leaves the original
@@ -168,6 +175,8 @@ WORKBENCH_URL=http://127.0.0.1:8080 \
 node --test internal/workbench/workbench.browser.mjs
 # Also check live PCM output, navigation, loops and popup controls:
 node --test internal/workbench/live.browser.mjs
+# And live keyboard input, recording and takes (fake MIDI device):
+node --test internal/workbench/live-input.browser.mjs
 ```
 
 It checks project isolation, immediate-reload pane persistence, JSON tree export,

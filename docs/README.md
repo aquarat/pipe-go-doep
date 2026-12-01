@@ -13,6 +13,7 @@
 - [Live transport integration contract](live-transport-contract.md)
 - [Incremental engine and state checkpoints](live-engine.md)
 - [Streaming AudioWorklet transport](live-transport.md)
+- [Live keyboard input and recording](live-input.md)
 - [Cloudflare and Forgejo deployment](deployment.md)
 - [Score format and sequencing](score-format.md)
 - [DSP module reference](modules.md)

@@ -5,7 +5,7 @@ const clamp = (n, max) => Math.max(0, Math.min(max, Number.isFinite(n) ? n : 0))
 const clock = seconds => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, '0')}`;
 
 // Stable element references survive adoption into a detached monitor window.
-export function createTransportUI(root, { audio, wave, onTime, onError, onStateChange, canPlay, renderedMatches, onProbe = () => {}, onProbeReset = () => {} }) {
+export function createTransportUI(root, { audio, wave, onTime, onError, onStateChange, canPlay, renderedMatches, onProbe = () => {}, onProbeReset = () => {}, onPlayState = () => {} }) {
   const find = name => root.querySelector(`#transport-${name}`);
   const play = find('play'), stop = find('stop'), mode = find('mode'), seekbar = find('seek');
   const position = find('position'), message = find('state'), audition = find('audition');
@@ -17,6 +17,8 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
   }
   let project, signature, duration = 0, time = 0, live, generation = 0, frame, frameHost;
   let scrubState = null, grainTimer, restoring = false, destroyed = false, probes = [];
+  // Live keyboard input, reapplied to each new live transport.
+  let input = { enabled: false, ahead: .03, adaptive: true }, voices = {};
   const removers = [];
   const listen = (target, event, fn) => { target.addEventListener(event, fn); removers.push(() => target.removeEventListener(event, fn)); };
   const isLive = () => mode.value === 'live';
@@ -40,11 +42,14 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
     if (isLive() || renderedMatches()) onTime(time);
   }
   function showState() {
+    onPlayState(playing());
     play.textContent = playing() ? 'Pause' : 'Play';
     play.setAttribute('aria-label', `${playing() ? 'Pause' : 'Play'} ${isLive() ? 'live synth' : 'rendered WAV'}`);
     if (isLive()) {
       const state = live?.state;
-      message.textContent = state?.buffering ? 'Preparing audio…' : state?.playing ? 'Live · controls update as you play' : 'Live synth · ready';
+      message.textContent = state?.buffering ? 'Preparing audio…' : state?.playing ? 'Live · controls update as you play'
+        : state?.monitoring ? 'Live input · play your keyboard' : 'Live synth · ready';
+      if (input.enabled && (state?.monitoring || state?.playing)) message.textContent += ` · buffer ${Math.round((state.inputAhead || 0) * 1000)} ms`;
       if (state?.underruns) message.textContent += ` · ${state.underruns} buffer underrun${state.underruns === 1 ? '' : 's'}`;
     } else if (liveAvailable) message.textContent = renderedMatches() ? 'Rendered WAV · snapshot of the last render' : 'Render this project to play its WAV';
   }
@@ -60,6 +65,7 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
   function attachLive() {
     const next = newLive();
     next.setProbes(probes); onProbeReset();
+    next.setVoices(voices); // setInput follows setProject: monitor mode needs a project
     return next;
   }
   function region() {
@@ -208,6 +214,7 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
       seekbar.max = String(duration); loopStart.max = loopEnd.max = String(duration * (Number(next.bpm) || 120) / 60);
       const nextSignature = soundSignature(next);
       if (changed || nextSignature !== signature) live?.setProject(next);
+      if (changed && input.enabled) void live?.setInput(input);
       signature = nextSignature;
       applyLoop(); restoring = false; showTime(time); showState();
     },
@@ -222,6 +229,27 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
       return { frame: Math.round((isLive() ? live?.state.position ?? time : time) * rate), sampleRate: rate, playing: playing(), live: isLive() && liveAvailable };
     },
     previewProject(next) { if (live?.state.ready) live.setProject(next); },
+    // Live input runs through the live synth whichever source the transport plays.
+    setInput(next) { input = { ...input, ...next }; return live ? live.setInput(input) : Promise.resolve(false); },
+    setVoices(next) {
+      live?.setVoices(next);
+      // Keep held notes for a replacement transport, not one-off note-ons.
+      voices = Object.fromEntries(Object.entries(next || {}).map(([track, voice]) => [track, { ...voice, retrigger: false }]));
+    },
+    wake() { return live ? live.wake() : Promise.resolve(false); },
+    // For recording in time with the score, or null when nothing plays:
+    // seconds(at) maps performance.now() time to the transport seconds being
+    // heard (the stop position once stopped); running() says if it still plays.
+    recordClock() {
+      if (isLive() && live?.state.playing) {
+        const current = live;
+        return { seconds: at => current.audibleTime(at), running: () => live === current && current.state.playing };
+      }
+      if (!isLive() && !audio.paused && renderedMatches()) {
+        return { seconds: at => audio.currentTime + (audio.paused ? 0 : (at - performance.now()) / 1000), running: () => !audio.paused };
+      }
+      return null;
+    },
     restorePreview() { if (live?.state.ready && project) live.setProject(project); },
     seek: seconds => run(seek(seconds)), scrub,
     refresh() {

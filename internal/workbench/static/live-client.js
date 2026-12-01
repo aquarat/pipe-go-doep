@@ -1,6 +1,11 @@
 const START_TIMEOUT = 30_000;
 const REQUEST_TIMEOUT = 90_000;
 const MAX_JSON_BYTES = 2 << 20;
+// Live input keeps a short queue so keys sound quickly; playback without it
+// keeps the larger, safer one.
+const PLAY_AHEAD = .1, PLAY_REFILL = .055, PLAY_BLOCK = 2048;
+// The worklet holds at most 120ms, so the live queue stays below that.
+const LIVE_BLOCK = 1024, LIVE_AHEAD_MIN = .02, LIVE_AHEAD_MAX = .1;
 
 // Keep this conservative shape aligned with engine.sameStructure. Parameter
 // previews may follow the already queued <=100ms of audio; structural changes
@@ -22,11 +27,18 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
   let sent = 0, consumed = 0, sentBlocks = 0, consumedBlocks = 0, enginePosition = 0, eof = false, primed = false;
   let loop = { enabled: false, start: 0, end: 0 };
   let running = false, requested = false;
+  // Live input: monitor mode runs the patch with the score silent while the
+  // transport is stopped. voices is the latest keyboard state; it rides on the
+  // next read. Retrigger is sticky until a read carries it, then cleared, so a
+  // resend (after a worker restart) does not replay the note-on.
+  // adaptive: each underrun while live input is on adds 10ms to the queue.
+  let inputEnabled = false, liveAhead = .03, adaptive = true, freeFrames = 0, progressAt = null, timeAt = 0;
+  let voices = null, voicesVersion = 0, voicesSentVersion = 0;
   // Probe list (JSON), latest wins. engineProbes is what the current worker's
   // engine holds; a fresh worker holds none, so probes are resent after restart.
   let probes = '[]', engineProbes = '[]';
   const waiters = new Map();
-  const state = { playing: false, ready: false, position: 0, duration: 0, buffering: false, underruns: 0 };
+  const state = { playing: false, ready: false, position: 0, duration: 0, buffering: false, underruns: 0, monitoring: false, inputAhead: .03 };
   const callback = (fn, value) => { try { fn?.(value); } catch (error) { console.error(error); } };
   const emit = () => callback(onState, { ...state });
   const time = value => { state.position = value; callback(onTime, value); };
@@ -38,17 +50,21 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
     const resolve = waiters.get(current);
     if (resolve) { waiters.delete(current); resolve(value); }
   }
+  const audible = () => mode === 'play' || mode === 'grain';
+  const ahead = () => inputEnabled ? liveAhead : PLAY_AHEAD;
   function reset(active = false) {
-    sent = consumed = sentBlocks = consumedBlocks = 0; eof = false; primed = false;
+    sent = consumed = sentBlocks = consumedBlocks = 0; eof = false; primed = false; progressAt = null;
     node?.port.postMessage({ type: 'reset', epoch, sampleRate: sourceRate,
-      position: target * sourceRate, active });
+      position: target * sourceRate, active, reportFrames: inputEnabled ? 128 : 512 });
   }
-  function invalidate(nextMode, seconds = state.position) {
+  // A stopped transport becomes monitor mode while live input is on.
+  function invalidate(nextMode, seconds = state.position, monitor = true) {
     for (const resolve of waiters.values()) resolve(false);
     waiters.clear();
-    epoch++; mode = nextMode; target = clamp(seconds);
+    epoch++; mode = nextMode === 'idle' && monitor && inputEnabled ? 'monitor' : nextMode; target = clamp(seconds);
     state.playing = mode === 'play';
-    state.buffering = mode !== 'idle';
+    state.buffering = audible();
+    state.monitoring = mode === 'monitor';
     time(target); reset(); emit();
     return epoch;
   }
@@ -56,7 +72,8 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
     if (destroyed || current !== epoch) return;
     callback(onError, errorMessage(error));
     settle(false);
-    invalidate('idle');
+    // Stop outright, not into monitor mode: a failing monitor would retry forever.
+    invalidate('idle', state.position, false);
     reconciled = epoch;
   }
   function stopWorker(error) {
@@ -64,6 +81,7 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
     if (boot) { clearTimeout(boot.timer); boot.reject(error); boot = undefined; }
     if (pending) { clearTimeout(pending.timer); pending.reject(error); pending = undefined; }
     engineOpen = false; appliedVersion = -1; state.ready = false; engineProbes = '[]';
+    voicesSentVersion = -1;
   }
   function startWorker() {
     if (workerPromise) return workerPromise;
@@ -133,14 +151,25 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
         if (data.type !== 'progress') return;
         consumed = Math.max(consumed, data.consumed);
         consumedBlocks = Math.max(consumedBlocks, data.consumedBlocks);
-        if (mode !== 'idle') time(data.position / sourceRate);
-        if (data.underrun) state.underruns++;
-        const buffering = mode !== 'idle' && (!primed || !!data.buffering) && !data.ended;
+        if (audible()) {
+          const at = performance.now();
+          progressAt = { position: data.position, at };
+          // Live input makes reports frequent; views need at most ~60 a second.
+          if (!inputEnabled || at - timeAt >= 15 || data.ended) { timeAt = at; time(data.position / sourceRate); }
+          else state.position = data.position / sourceRate;
+        }
+        if (data.underrun) {
+          state.underruns++;
+          if (inputEnabled && adaptive && liveAhead < LIVE_AHEAD_MAX) state.inputAhead = liveAhead = Math.min(LIVE_AHEAD_MAX, liveAhead + .01);
+        }
+        const buffering = audible() && (!primed || !!data.buffering) && !data.ended;
         if (state.buffering !== buffering || data.underrun) { state.buffering = buffering; emit(); }
         if (data.ended) {
           if (mode === 'grain') time(target);
+          // The end of the score hands back to live input, if it is on.
+          if (inputEnabled && mode === 'play') { invalidate('idle'); kick(); return; }
           mode = 'idle'; state.playing = false; state.buffering = false; emit();
-        } else if (mode !== 'idle' && !eof && sent - consumed < sourceRate * .055) kick();
+        } else if (mode !== 'idle' && !eof && sent - consumed < sourceRate * (inputEnabled ? liveAhead * .7 : PLAY_REFILL)) kick();
       };
       node.onprocessorerror = () => {
         node?.disconnect(); node = undefined; nodePromise = undefined;
@@ -196,6 +225,7 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
       grainEnd = Math.min(totalFrames, enginePosition + Math.round(sourceRate * .08));
       reset(); reconciled = current; time(target); emit();
       if (mode === 'idle') { state.buffering = false; settle(true); emit(); return; }
+      if (mode === 'monitor') { state.buffering = false; emit(); }
     }
     // Live parameter changes keep oscillator/envelope/delay history and the Go
     // engine's control ramps. Coalesce again after each synchronous bridge call:
@@ -210,11 +240,11 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
     }
     await syncProbes(current);
     if (destroyed || current !== epoch || mode === 'idle' || eof) return;
-    const capacity = Math.ceil(sourceRate * .1);
-    while (!destroyed && current === epoch && sent - consumed < capacity && sentBlocks - consumedBlocks < 24 && !eof) {
+    while (!destroyed && current === epoch && sent - consumed < Math.ceil(sourceRate * ahead()) && sentBlocks - consumedBlocks < 24 && !eof) {
       if (appliedVersion !== projectVersion || probes !== engineProbes) { requested = true; return; }
+      const free = mode === 'monitor';
       const looping = mode === 'play' && loop.enabled && loop.start < state.duration;
-      const end = mode === 'grain' ? grainEnd : looping ? Math.min(totalFrames, Math.round(loop.end * sourceRate)) : totalFrames;
+      const end = free ? Infinity : mode === 'grain' ? grainEnd : looping ? Math.min(totalFrames, Math.round(loop.end * sourceRate)) : totalFrames;
       if (enginePosition >= end) {
         if (looping) {
           const result = await request('seek', { frame: Math.round(loop.start * sourceRate) }, current);
@@ -224,15 +254,24 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
           eof = true; node.port.postMessage({ type: 'eof', epoch: current }); break;
         }
       }
-      const count = Math.min(2048, Math.ceil(capacity - (sent - consumed)), end - enginePosition);
+      const count = Math.min(inputEnabled ? LIVE_BLOCK : PLAY_BLOCK, Math.ceil(sourceRate * ahead() - (sent - consumed)), end - enginePosition);
       if (count <= 0) break;
-      const result = await request('read', { frames: count }, current);
+      const payload = { frames: count };
+      if (free) payload.free = true;
+      if (voices && voicesVersion !== voicesSentVersion) {
+        payload.voices = voices; voicesSentVersion = voicesVersion;
+        voices = Object.fromEntries(Object.entries(voices).map(([track, voice]) => [track, { ...voice, retrigger: false }]));
+      }
+      const result = await request('read', payload, current);
       if (current !== epoch || destroyed) return;
       if (!(result.body instanceof Float32Array) || result.body.length !== result.frames * 2 || result.frames < 0 || result.frames > count) throw new Error('Invalid live PCM block');
       if (!result.frames) {
         eof = true; node.port.postMessage({ type: 'eof', epoch: current }); break;
       }
-      enginePosition = result.position + result.frames;
+      // Free blocks do not move the score: number them on their own clock so
+      // the worklet sees one continuous stream.
+      if (free) { result.position = freeFrames; freeFrames += result.frames; }
+      else enginePosition = result.position + result.frames;
       sent += result.frames; sentBlocks++;
       if (onProbe && result.probe instanceof Float32Array && Array.isArray(result.channels) &&
           result.probe.length === result.frames * result.channels.length) {
@@ -286,7 +325,7 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
         if (new TextEncoder().encode(snapshot).byteLength > MAX_JSON_BYTES) throw new Error('Workbench limit: 2097152 JSON bytes');
         if (snapshot === json) return;
         const shape = structureOf(JSON.parse(snapshot));
-        const preview = mode === 'play' && reconciled === epoch && engineOpen && shape === appliedStructure;
+        const preview = (mode === 'play' || mode === 'monitor') && reconciled === epoch && engineOpen && shape === appliedStructure;
         json = snapshot; structure = shape; projectVersion++;
         if (!preview) invalidate(mode);
         if (context) kick();
@@ -329,6 +368,51 @@ export function createLiveTransport({ onState, onTime, onError, onProbe } = {}) 
       if ((!loop.enabled && !next.enabled) || (loop.enabled === next.enabled && loop.start === next.start && loop.end === next.end)) return;
       loop = next;
       invalidate(mode); if (context) kick();
+    },
+    // Live keyboard input. enabled: the patch keeps running while the transport
+    // is stopped (monitor mode). ahead: queued audio in seconds while enabled;
+    // with adaptive it is the starting size and grows after each underrun.
+    // Call from the enabling gesture so the AudioContext may start.
+    setInput({ enabled, ahead: queue, adaptive: grow } = {}) {
+      if (destroyed) return Promise.resolve(false);
+      if (grow !== undefined) adaptive = !!grow;
+      if (Number.isFinite(queue)) liveAhead = Math.max(LIVE_AHEAD_MIN, Math.min(LIVE_AHEAD_MAX, queue));
+      state.inputAhead = liveAhead; emit();
+      const next = !!enabled;
+      if (next === inputEnabled) return next ? this.wake() : Promise.resolve(true);
+      inputEnabled = next;
+      node?.port.postMessage({ type: 'config', reportFrames: next ? 128 : 512 });
+      if (mode === 'monitor' && !next) { invalidate('idle'); if (context) kick(); return Promise.resolve(true); }
+      if (mode === 'idle' && next) return operation('idle', state.position, true);
+      // Playing or scrubbing: only the queue size changes.
+      if (context) kick();
+      return Promise.resolve(true);
+    },
+    // Restart monitor mode after an error or a suspended context; call from a
+    // key or pointer gesture.
+    wake() {
+      if (destroyed || !inputEnabled) return Promise.resolve(false);
+      if (mode === 'idle') return operation('idle', state.position, true);
+      return context?.state === 'running' ? Promise.resolve(true) : unlock();
+    },
+    // {track: {mute, active, note, velocity, retrigger}}; null or {} releases all.
+    setVoices(next) {
+      if (destroyed) return;
+      const merged = {};
+      for (const [track, voice] of Object.entries(next || {})) {
+        merged[track] = { mute: !!voice.mute, active: !!voice.active, note: Number(voice.note) || 0,
+          velocity: Math.max(0, Math.min(1, Number(voice.velocity) || 0)),
+          retrigger: !!voice.retrigger || (voicesVersion !== voicesSentVersion && !!voices?.[track]?.retrigger) };
+      }
+      voices = merged; voicesVersion++;
+      if (context && mode !== 'idle') kick();
+    },
+    // Transport seconds being heard at performance.now() time `at` (play mode),
+    // allowing for the output latency; otherwise the current position.
+    audibleTime(at = performance.now()) {
+      if (mode !== 'play' || !progressAt) return state.position;
+      const latency = (context?.outputLatency || 0) + (context?.baseLatency || 0);
+      return Math.max(0, progressAt.position / sourceRate + (at - progressAt.at) / 1000 - latency);
     },
     destroy() {
       if (destroyed) return;

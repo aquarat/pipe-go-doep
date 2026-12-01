@@ -210,7 +210,9 @@ func stream(_ js.Value, args []js.Value) (result any) {
 			return failure(409, "no open stream")
 		}
 		var payload struct {
-			Frames *int `json:"frames"`
+			Frames *int                     `json:"frames"`
+			Free   bool                     `json:"free"`
+			Voices *map[string]engine.Voice `json:"voices"`
 		}
 		if err := decodeControl(source, &payload); err != nil {
 			return failure(400, err.Error())
@@ -218,12 +220,27 @@ func stream(_ js.Value, args []js.Value) (result any) {
 		if payload.Frames == nil {
 			return failure(400, "frames is required")
 		}
+		if *payload.Frames < 1 || *payload.Frames > engine.MaxBlockFrames {
+			return failure(400, fmt.Sprintf("frames must be in 1..%d", engine.MaxBlockFrames))
+		}
+		// Live keyboard state applies from the first frame of this read.
+		if payload.Voices != nil {
+			if err := live.SetVoices(*payload.Voices); err != nil {
+				return failure(400, err.Error())
+			}
+		}
 		position := live.Position()
-		pcm, err := live.Read(ctx, *payload.Frames)
+		var pcm []float32
+		var err error
+		if payload.Free {
+			pcm, err = live.ReadFree(ctx, *payload.Frames)
+		} else {
+			pcm, err = live.Read(ctx, *payload.Frames)
+		}
 		if err != nil {
 			return failure(400, err.Error())
 		}
-		result := map[string]any{"status": 200, "sampleRate": live.SampleRate(), "position": position, "frames": len(pcm) / 2, "done": live.Position() == live.Frames(), "body": float32Array(pcm)}
+		result := map[string]any{"status": 200, "sampleRate": live.SampleRate(), "position": position, "frames": len(pcm) / 2, "done": !payload.Free && live.Position() == live.Frames(), "body": float32Array(pcm)}
 		if len(probes) != 0 {
 			result["channels"] = probeChannels()
 			result["probe"] = float32Array(live.ProbeData())

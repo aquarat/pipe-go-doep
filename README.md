@@ -41,6 +41,12 @@ opens. Cable endpoints can be dragged to compatible jacks to reconnect routing.
 Modules are sized to their controls, and every cable carries a label along its
 path saying what it connects. The rack wraps to show all module instances.
 
+**Play live** from a MIDI keyboard or the computer keyboard: pick a score track
+and its voice follows your keys, through the patch, with the transport stopped
+(to try a patch while turning its knobs) or playing along with the score.
+**Record** a take and write it into the track as a new pattern, or download it as
+a `.mid` file. See [live input](docs/live-input.md).
+
 The rack's **oscilloscope** watches any jack while the live synth plays. Drag
 from one of its X/Y1–Y4 jacks to a module jack (input or output) or to the stereo
 output. YT mode plots up to four signals against time with an edge trigger; XY

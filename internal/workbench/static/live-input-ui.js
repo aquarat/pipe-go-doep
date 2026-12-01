@@ -1,0 +1,215 @@
+import {
+  parseMIDIMessage, createMonoVoice, createRecorder, takeNotes, takeToSteps, midiFile,
+  noteName, playableTracks, KEY_SEMITONES,
+} from './live-input.js';
+
+// Keys play notes unless the user is typing text. Checkboxes, buttons and
+// selects (including this strip's own) do not block them.
+const TEXT_INPUTS = new Set(['text', 'search', 'number', 'email', 'url', 'tel', 'password', 'date', 'time', 'datetime-local', 'month', 'week']);
+const editable = target => !!target && (target.isContentEditable || target.tagName === 'TEXTAREA' ||
+  (target.tagName === 'INPUT' && TEXT_INPUTS.has((target.type || 'text').toLowerCase())));
+
+// The live input strip: a MIDI device or the computer keyboard plays one score
+// track through the live engine, and takes can be recorded. The transport owns
+// the audio; this component owns the keyboard state.
+export function createLiveInputUI(root, { transport, available, onWriteTake, onDownload, onError, onStatus }) {
+  const find = name => root.querySelector(`#${name}`);
+  const enabled = find('input-enabled'), track = find('input-track'), midiButton = find('input-midi');
+  const keysBox = find('input-keys'), octaveOut = find('input-octave'), noteOut = find('input-note');
+  const buffer = find('input-buffer'), record = find('record'), quantise = find('record-quantise');
+  const recordState = find('record-state'), write = find('take-write'), download = find('take-midi');
+  const discard = find('take-discard');
+  let project = null, octave = 4, velocity = .8, access = null, keysDown = new Map();
+  let recording = null, take = null, voiceState = { active: false, note: 60, velocity: 0, retrigger: false };
+  const removers = [], windows = new Set();
+  const listen = (target, type, fn, options) => { target.addEventListener(type, fn, options); removers.push(() => target.removeEventListener(type, fn, options)); };
+
+  const voice = createMonoVoice(state => {
+    voiceState = state;
+    if (recording) {
+      const seconds = recording.clock.seconds(performance.now());
+      // The take ends when the transport stops or a loop wraps back.
+      if (!recording.clock.running()) finishRecording();
+      else if (seconds < recording.last - .05) finishRecording(recording.last);
+      else { recording.last = seconds; recording.recorder.voice(state, seconds); }
+    }
+    send();
+    noteOut.value = state.active ? `${noteName(Math.round(state.note))} · ${Math.round(state.velocity * 127)}` : '—';
+  });
+
+  function send() {
+    if (!enabled.checked || !track.value) { transport.setVoices({}); return; }
+    transport.setVoices({ [track.value]: { mute: true, ...voiceState } });
+    voiceState = { ...voiceState, retrigger: false };
+  }
+  function setEnabled(on) {
+    enabled.checked = on;
+    if (!on) { voice.panic(); keysDown.clear(); if (recording) finishRecording(); }
+    transport.setInput({ enabled: on, ...bufferSetting() });
+    send(); showRecord();
+  }
+  const bufferSetting = () => buffer.value === 'auto' ? { ahead: .03, adaptive: true } : { ahead: Number(buffer.value), adaptive: false };
+  function showOctave() { octaveOut.value = `C${octave} · vel ${Math.round(velocity * 127)}`; }
+  function showRecord() {
+    record.textContent = recording ? '■ Stop recording' : '● Record';
+    record.classList.toggle('recording', !!recording);
+    record.disabled = !enabled.checked && !recording;
+    write.disabled = download.disabled = discard.disabled = !take;
+    if (recording) {
+      recordState.textContent = `Recording${recording.free ? ' from the first note' : ' with the transport'} · ${recording.recorder.count} notes`;
+    } else if (take) {
+      recordState.textContent = take.notes.length
+        ? `Take: ${take.notes.length} notes over ${take.beats} beats` + (take.skipped ? ` (${take.skipped} outside the track's range)` : '')
+        : 'Take is empty';
+    } else recordState.textContent = enabled.checked ? 'Play the transport to record in time with the score, or record freely.' : 'Turn on Play live to record.';
+  }
+
+  // The track list follows the project: tracks that have a sequence node.
+  function refreshTracks() {
+    const tracks = playableTracks(project), previous = track.value;
+    track.replaceChildren(...tracks.map(id => { const option = root.ownerDocument.createElement('option'); option.value = id; option.textContent = id; return option; }));
+    if (tracks.includes(previous)) track.value = previous;
+    track.disabled = !tracks.length;
+    enabled.disabled = !available || !tracks.length;
+    if (enabled.checked && !tracks.length) setEnabled(false);
+    else if (previous !== track.value) { voice.panic(); send(); }
+  }
+
+  function startRecording() {
+    const clock = transport.recordClock();
+    const recorder = createRecorder();
+    // With the transport stopped, time is free and the take starts at its first note.
+    recording = clock ? { recorder, clock, free: false } : { recorder, clock: { seconds: at => at / 1000, running: () => true }, free: true };
+    recording.last = recording.clock.seconds(performance.now());
+    // Follow the transport between key events, so a loop wrap or stop ends
+    // the take at the last position heard, with held notes intact.
+    if (!recording.free) {
+      const current = recording;
+      current.timer = setInterval(() => {
+        if (recording !== current) return;
+        const seconds = current.clock.seconds(performance.now());
+        if (!current.clock.running() || seconds < current.last - .05) finishRecording(current.last);
+        else current.last = seconds;
+      }, 50);
+    }
+    take = null;
+    // A note already held is part of the take from now.
+    if (voiceState.active) recorder.voice({ ...voiceState, retrigger: true }, recording.clock.seconds(performance.now()));
+    showRecord();
+  }
+  function finishRecording(end) {
+    if (!recording) return;
+    const { recorder, clock, free, timer } = recording;
+    clearInterval(timer);
+    recording = null;
+    const raw = recorder.stop(end ?? clock.seconds(performance.now()));
+    try {
+      const bpm = Number(project?.bpm);
+      const notes = takeNotes(raw, { bpm, quantize: Number(quantise.value), free });
+      const transpose = Number(project?.tracks?.find(t => t.id === track.value)?.transpose) || 0;
+      const { steps, beats, skipped } = takeToSteps(notes, { transpose });
+      take = { notes, steps, beats, skipped, bpm, track: track.value };
+    } catch (error) { take = null; onError(error.message); }
+    showRecord();
+  }
+
+  async function connectMIDI() {
+    const nav = root.ownerDocument.defaultView?.navigator || navigator;
+    if (typeof nav.requestMIDIAccess !== 'function') {
+      onError('This browser has no Web MIDI (Safari does not support it). Use the computer keys, or Chrome, Edge or Firefox.');
+      return;
+    }
+    try {
+      access = await nav.requestMIDIAccess({ sysex: false });
+      const attach = () => {
+        const inputs = Array.from(access.inputs.values());
+        for (const input of inputs) input.onmidimessage = event => {
+          const message = parseMIDIMessage(event.data);
+          // Restarts monitor mode after an error; MIDI is not a user gesture,
+          // so a suspended context may still need a click or key.
+          if (message?.type === 'on' && enabled.checked) transport.wake();
+          voice.handle(message);
+        };
+        const names = inputs.filter(i => i.state !== 'disconnected').map(i => i.name || 'MIDI input');
+        midiButton.textContent = names.length ? `MIDI: ${names.length === 1 ? names[0] : `${names.length} devices`}` : 'MIDI: no devices';
+        midiButton.title = names.join(', ') || 'Connect a MIDI keyboard; it is picked up automatically.';
+      };
+      access.onstatechange = attach; attach();
+      if (!enabled.checked && !enabled.disabled) setEnabled(true);
+      onStatus('MIDI connected. Play to hear the selected track.');
+    } catch (error) {
+      onError(`MIDI access was refused or failed: ${error?.message || error}`);
+    }
+  }
+
+  function key(event) {
+    const down = event.type === 'keydown';
+    // A held key is released whatever has changed since it was pressed
+    // (modifier, focus, settings), so it can never stick.
+    if (!down && keysDown.has(event.code)) {
+      event.preventDefault();
+      voice.noteOff(keysDown.get(event.code)); keysDown.delete(event.code);
+      return;
+    }
+    if (!enabled.checked || !keysBox.checked || event.ctrlKey || event.metaKey || event.altKey || editable(event.target)) return;
+    if (event.code === 'KeyZ' || event.code === 'KeyX' || event.code === 'KeyC' || event.code === 'KeyV') {
+      event.preventDefault();
+      if (!down || event.repeat) return;
+      if (event.code === 'KeyZ') octave = Math.max(-1, octave - 1);
+      if (event.code === 'KeyX') octave = Math.min(8, octave + 1);
+      if (event.code === 'KeyC') velocity = Math.max(.1, Math.round((velocity - .1) * 10) / 10);
+      if (event.code === 'KeyV') velocity = Math.min(1, Math.round((velocity + .1) * 10) / 10);
+      showOctave(); return;
+    }
+    const semitone = KEY_SEMITONES[event.code];
+    if (semitone === undefined) return;
+    event.preventDefault();
+    if (down) {
+      if (event.repeat || keysDown.has(event.code)) return;
+      const note = (octave + 1) * 12 + semitone;
+      if (note > 127) return;
+      keysDown.set(event.code, note);
+      transport.wake();
+      voice.noteOn(note, velocity);
+    }
+  }
+  function releaseKeys() { for (const note of keysDown.values()) voice.noteOff(note); keysDown.clear(); }
+  // Keys go to whichever window holds the strip (the monitor pane can pop out).
+  function bindWindow(win) {
+    if (!win || windows.has(win)) return;
+    windows.add(win);
+    listen(win, 'keydown', key); listen(win, 'keyup', key); listen(win, 'blur', releaseKeys);
+  }
+
+  listen(enabled, 'change', () => setEnabled(enabled.checked));
+  listen(track, 'change', () => { if (recording) finishRecording(); voice.panic(); keysDown.clear(); send(); });
+  listen(keysBox, 'change', () => { if (!keysBox.checked) releaseKeys(); });
+  listen(buffer, 'change', () => transport.setInput({ enabled: enabled.checked, ...bufferSetting() }));
+  listen(midiButton, 'click', () => { void connectMIDI(); });
+  listen(record, 'click', () => { if (recording) finishRecording(); else startRecording(); });
+  listen(discard, 'click', () => { take = null; showRecord(); });
+  listen(write, 'click', () => { if (take) onWriteTake(take); });
+  listen(download, 'click', () => { if (take) onDownload(midiFile(take.notes, { bpm: take.bpm, title: project?.title || '' })); });
+  bindWindow(globalThis.window); bindWindow(root.ownerDocument.defaultView);
+  if (!available) {
+    enabled.disabled = true;
+    recordState.textContent = 'Live input needs live audio: HTTPS or localhost, and a browser with AudioWorklet.';
+  }
+  showOctave(); showRecord();
+
+  return {
+    setProject(next) {
+      const changed = project?.id !== next?.id;
+      project = next;
+      if (changed) { take = null; if (recording) { clearInterval(recording.timer); recording = null; } voice.panic(); }
+      refreshTracks(); showRecord();
+    },
+    // A take recorded with the transport ends when the transport stops.
+    // Stop rewinds the clock to 0, so end at the last position heard.
+    transportPlaying(playing) { if (!playing && recording && !recording.free) finishRecording(recording.last); },
+    // After the monitor pane moves to another window.
+    refresh() { bindWindow(root.ownerDocument.defaultView); },
+    takeWritten() { take = null; showRecord(); },
+    destroy() { if (recording) clearInterval(recording.timer); voice.panic(); removers.splice(0).forEach(remove => remove()); if (access) for (const input of access.inputs.values()) input.onmidimessage = null; },
+  };
+}

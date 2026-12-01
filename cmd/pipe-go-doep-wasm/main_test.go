@@ -239,3 +239,52 @@ func TestStreamBridgeProbes(t *testing.T) {
 		t.Fatal("empty probe list did not clear")
 	}
 }
+
+const voiceScore = `{"version":1,"title":"voice","sample_rate":8000,"bpm":120,"beats":2,"seed":1,"tracks":[{"id":"lead","patterns":{"a":[{"note":".","beats":2}]},"order":["a"]}],"nodes":[{"id":"seq","type":"sequence","track":"lead"},{"id":"osc","type":"sine"},{"id":"amp","type":"vca"}],"connections":[{"from":"seq.freq","to":"osc.freq"},{"from":"osc.out","to":"amp.in"},{"from":"seq.gate","to":"amp.gain"}],"output":{"left":"amp.out","right":"amp.out","gain":0.5}}`
+
+func TestStreamBridgeLiveVoicesAndFreeReads(t *testing.T) {
+	live = nil
+	defer func() { live = nil }()
+	callStream(t, "open", voiceScore, 200)
+	callStream(t, "seek", `{"frame":4000}`, 200)
+	silent := floats(t, callStream(t, "read", `{"frames":256,"free":true}`, 200)["body"])
+	for _, v := range silent {
+		if v != 0 {
+			t.Fatal("free read without a voice is not silent")
+		}
+	}
+	result := callStream(t, "read", `{"frames":512,"free":true,"voices":{"lead":{"mute":true,"active":true,"note":69,"velocity":1,"retrigger":true}}}`, 200)
+	if result["position"] != int64(4000) || result["done"] != false || result["frames"] != 512 {
+		t.Fatalf("free read result: %+v", result)
+	}
+	peak := float32(0)
+	for _, v := range floats(t, result["body"]) {
+		peak = max(peak, v)
+	}
+	if peak < .4 {
+		t.Fatalf("live voice peak %g", peak)
+	}
+	if live.Position() != 4000 {
+		t.Fatalf("free read moved the score to %d", live.Position())
+	}
+	// Voices persist across reads that omit them, and invalid voices change nothing.
+	for _, bad := range []string{
+		`{"frames":1,"voices":{"lead":{"note":200}}}`,
+		`{"frames":1,"voices":{"lead":{"velocity":2}}}`,
+		`{"frames":1,"voices":{"lead":{"pitch":1}}}`,
+		`{"frames":1,"voices":[]}`,
+		`{"frames":0,"voices":{}}`,
+	} {
+		callStream(t, "read", bad, 400)
+	}
+	if v := live.Voices()["lead"]; !v.Active || v.Note != 69 || v.Retrigger {
+		t.Fatalf("voices after rejected reads: %+v", v)
+	}
+	if body := floats(t, callStream(t, "read", `{"frames":64}`, 200)["body"]); body[63] == 0 {
+		t.Fatal("held voice stopped when a read omitted voices")
+	}
+	callStream(t, "read", `{"frames":64,"voices":{}}`, 200)
+	if len(live.Voices()) != 0 {
+		t.Fatal("empty voices did not clear")
+	}
+}
