@@ -14,7 +14,7 @@ import (
 // RenderOptions.plan (beat*60/bpm*rate) but sample 4687 in CompileTrack
 // (beat*samplesPerBeat), so the onset falls in the warm-up and every repeat
 // pass starts with the gate already high and no trigger pulse.
-func TestReviewRangeStartOnNoteKeepsTrigger(t *testing.T) {
+func TestRegressionRangeStartOnNoteKeepsTrigger(t *testing.T) {
 	d := testScore()
 	d.BPM, d.Beats, d.TailSeconds = 70.4, 2, 0
 	d.Tracks = []score.Track{{ID: "a", Patterns: map[string][]score.Step{"p": {{Note: ".", Beats: .6875}, {Note: "C4", Beats: .5}, {Note: ".", Beats: .8125}}}, Order: score.Order("p")}}
@@ -39,7 +39,7 @@ func TestReviewRangeStartOnNoteKeepsTrigger(t *testing.T) {
 }
 
 // rewind(n) on a fresh sequence must equal the sequence state after n ticks.
-func TestReviewRewindMatchesTicking(t *testing.T) {
+func TestRegressionRewindMatchesTicking(t *testing.T) {
 	for _, d := range []*score.Document{effectsScore(), modulatorScore(), fxScore()} {
 		p, err := Compile(d)
 		if err != nil {
@@ -66,7 +66,7 @@ func TestReviewRewindMatchesTicking(t *testing.T) {
 	}
 }
 
-func TestReviewCombinedSeekAndUpdate(t *testing.T) {
+func TestRegressionCombinedSeekAndUpdate(t *testing.T) {
 	d := modulatorScore()
 	f := fxScore()
 	d.Tracks = f.Tracks
@@ -102,7 +102,7 @@ func TestReviewCombinedSeekAndUpdate(t *testing.T) {
 	}
 }
 
-func TestReviewRangeTailKeepsVibrato(t *testing.T) {
+func TestRegressionRangeTailKeepsVibrato(t *testing.T) {
 	d := testScore()
 	d.Beats, d.TailSeconds = 4, .5
 	d.Tracks = []score.Track{{ID: "a", Patterns: map[string][]score.Step{"p": {{Note: "A4", Beats: 4, FX: &score.StepFX{VibratoDepth: num(2)}}}}, Order: score.Order("p")}}
