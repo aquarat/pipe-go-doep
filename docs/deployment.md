@@ -78,7 +78,9 @@ revert the source commit and publish that revision.
 
 `npm run verify:deployment` checks the public page headers, `runtime.json`, WASM
 MIME, source exclusions, that the old `/api/` paths are gone, and SHA-256 equality
-of `sw.js` and every static/example file with `dist/`.
+of `sw.js` and every static/example file with `dist/`. A failed check is retried
+every 15 s, up to 8 attempts, because a fresh deploy can take a minute or two to
+reach every edge location (two release runs failed only for that reason).
 It resolves the host through public DNS (1.1.1.1) to avoid stale local negative
 caching immediately after a new domain is created. Browser behaviour is covered by
 the optional Playwright suites described in [workbench](workbench.md).
