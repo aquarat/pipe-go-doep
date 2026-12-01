@@ -150,6 +150,15 @@ test('touch writes while moving; latch until stop; loop wraps split touches', ()
   jitter.move(1, .1); jitter.move(1.2, .2); jitter.move(1.15, .3); jitter.move(1.3, .4); jitter.release();
   assert.deepEqual(jitter.stop(2).map(t => t.points.map(p => p.beat)), [[1, 1.2, 1.2, 1.3]]);
 
+  // Forward: a reported seek splits beyond nearBeats; unreported only beyond seekBeats.
+  const forward = createLaneRecorder({ mode: 'latch', seekBeats: 4, nearBeats: .25 });
+  forward.move(1, .3); forward.tick(1.1); forward.tick(3); // 1.9 beats ahead, no seek reported
+  forward.expectSeek(); forward.tick(3.1); forward.tick(9); forward.tick(9.1);
+  assert.deepEqual(forward.stop(9.2).map(t => t.points.map(p => p.beat)), [[1, 3.1], [9, 9.2]]);
+  const unreported = createLaneRecorder({ mode: 'latch', seekBeats: 4 });
+  unreported.move(1, .3); unreported.tick(10);
+  assert.equal(unreported.stop(10).length, 2, 'the fallback still catches a large jump');
+
   const released = createLaneRecorder({ mode: 'touch' });
   released.move(1, .4); released.release(); released.tick(3); released.tick(.5);
   assert.equal(released.stop(1).length, 1, 'a released touch does not restart on a wrap');

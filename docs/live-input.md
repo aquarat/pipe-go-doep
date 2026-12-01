@@ -226,9 +226,12 @@ position (the same clock as note recording) and thinned with
 Ramer–Douglas–Peucker at 0.5 % of the lane range (Step: a point only when the
 value changes by more than that). A loop wrap or seek closes the touch; a
 dial still held or a latch starts a new one at the new position, and later
-touches overwrite earlier ones. A seek forward counts too: the playhead moving
-on by more than 0.3 s (at least half a beat) between the recorder's 50 ms
-ticks, so the beats skipped over keep their points. Moves are previewed at
+touches overwrite earlier ones. A seek forward counts too, so the beats skipped
+over keep their points: the transport reports each seek (`recordClock().seeks()`),
+and the next forward jump of the heard position by more than 0.15 s within
+1.5 s of it is where the seek lands. Without a report, only a jump of more than
+2 s splits the touch, so the audible clock catching up (worker catch-up,
+output-latency changes, a slow tick) never cuts one sweep in two. Moves are previewed at
 most every 16 ms. If the lane would exceed 4096 points (or the
 document 16384), the touch is thinned harder until it fits, else it is refused.
 

@@ -42,11 +42,15 @@ already had a per-lane **● Rec** toggle waiting for a recorder.
   than 0.2 beat is a loop wrap or seek and closes the touch (held or latched
   touches restart at the new position); smaller steps back are audible-clock
   jitter and are held. 0.2 beat sits below the shortest transport loop (1/4).
-  A forward jump of more than 0.3 s of song time (at least half a beat)
-  between 50 ms ticks is a seek and splits the touch the same way, so a latch
-  never writes over beats that were skipped. (A background tab whose timers
-  are throttled to 1 s splits touches too; it then leaves gaps rather than
-  overwriting.) Live mode starting mid-pass ends the pass.
+  A forward seek splits the touch the same way, so a latch never writes over
+  beats that were skipped. Forward jumps are ambiguous (the audible clock
+  also leaps when the worker catches up or the output latency changes; on
+  the deployed site a 0.3 s timing rule split single sweeps), so the
+  transport reports seeks: `recordClock().seeks()` counts them, and after a
+  new one the next forward jump over 0.15 s (within 1.5 s) is the seek
+  landing. Unreported jumps split only beyond 2 s, clearly not playback.
+  Backward jumps need no report: playback never runs backwards. Live mode
+  starting mid-pass ends the pass.
 - **Merging keeps the rest of the lane.** A touch replaces the lane's points
   between its first and last beat; edge points 1/960 beat outside restore the
   old curve (curved segments cut there are sampled as 8 linear steps). RDP

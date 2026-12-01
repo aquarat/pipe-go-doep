@@ -18,7 +18,7 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
     message.textContent = 'Live synth needs HTTPS or localhost. Rendered WAV playback is available.';
   }
   let project, signature, duration = 0, time = 0, live, generation = 0, frame, frameHost;
-  let scrubState = null, grainTimer, restoring = false, destroyed = false, probes = [];
+  let scrubState = null, grainTimer, restoring = false, destroyed = false, probes = [], seeks = 0;
   // Live keyboard input, reapplied to each new live transport.
   let input = { enabled: false, ahead: .03, adaptive: true }, voices = {};
   // Track mute/solo: browser view state, saved with the other transport
@@ -138,6 +138,7 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
   }
   async function seek(seconds, finishingGesture = false) {
     if (!project || (!finishingGesture && !canPlay())) return;
+    seeks++; // recordClock().seeks(): automation recording splits its touch
     const target = clamp(seconds, duration);
     if (isLive()) {
       showTime(target); await live.seek(target);
@@ -298,14 +299,15 @@ export function createTransportUI(root, { audio, wave, onTime, onError, onStateC
     cue(list) { live?.cue(list); },
     // For recording in time with the score, or null when nothing plays:
     // seconds(at) maps performance.now() time to the transport seconds being
-    // heard (the stop position once stopped); running() says if it still plays.
+    // heard (the stop position once stopped); running() says if it still plays;
+    // seeks() counts seeks, so a jump in seconds() can be told from playback.
     recordClock() {
       if (isLive() && live?.state.playing) {
         const current = live;
-        return { seconds: at => current.audibleTime(at), running: () => live === current && current.state.playing };
+        return { seconds: at => current.audibleTime(at), running: () => live === current && current.state.playing, seeks: () => seeks };
       }
       if (!isLive() && !audio.paused && renderedMatches()) {
-        return { seconds: at => audio.currentTime + (audio.paused ? 0 : (at - performance.now()) / 1000), running: () => !audio.paused };
+        return { seconds: at => audio.currentTime + (audio.paused ? 0 : (at - performance.now()) / 1000), running: () => !audio.paused, seeks: () => seeks };
       }
       return null;
     },

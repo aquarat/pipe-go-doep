@@ -16,8 +16,10 @@ import { sums } from './rack-model.js';
 import { applyTouches, holdLane, laneLinks, laneValueForInput, createLaneRecorder, knobValue, heardValue, inputValueForLane } from './automation-record.js';
 
 const TICK_MS = 50, CC_RELEASE_MS = 300, PREVIEW_MS = 16;
-// A forward jump of more than this much time between ticks is a seek.
-const SEEK_SECONDS = .3;
+// Forward jumps of the audible clock: after the transport reports a seek,
+// more than NEAR_SECONDS is the seek landing (for SEEK_SETTLE_MS); without a
+// report only more than FALLBACK_SECONDS, clearly not playback catching up.
+const NEAR_SECONDS = .15, FALLBACK_SECONDS = 2, SEEK_SETTLE_MS = 1500;
 
 export function createAutomationRecordUI(root, { transport, midi = null, isPerforming = () => false, canRecord = () => true, onPreview, onRestore, onCommit, onArmChange = () => {}, onShowRecording = () => {}, onStatus = () => {}, onError = () => {} }) {
   const doc = root.ownerDocument;
@@ -123,18 +125,26 @@ export function createAutomationRecordUI(root, { transport, midi = null, isPerfo
     const clock = transport.recordClock();
     if (!clock) return null;
     const bpm = Number(project?.bpm) || 120;
-    const recorder = createLaneRecorder({ mode: mode.value, seekBeats: Math.max(.5, SEEK_SECONDS * bpm / 60) });
-    const current = { recorder, clock, projectID: project.id, armed, last: beatNow(clock), moves: 0, merged: project, options: options() };
+    const recorder = createLaneRecorder({ mode: mode.value, seekBeats: FALLBACK_SECONDS * bpm / 60, nearBeats: NEAR_SECONDS * bpm / 60 });
+    const current = { recorder, clock, projectID: project.id, armed, last: beatNow(clock), moves: 0, merged: project, options: options(), seeks: clock.seeks?.() ?? 0, seekAt: 0 };
     current.timer = setInterval(() => {
       if (pass !== current) return;
       // Stopped, or live mode took over song time: the pass ends.
       if (!clock.running() || isPerforming()) { finish(); return; }
+      observeSeeks(current);
       const beat = beatNow(clock), closed = recorder.closed().length;
       recorder.tick(beat); current.last = beat;
       if (recorder.closed().length !== closed) previewMerged();
     }, TICK_MS);
     mode.disabled = quantize.disabled = curve.disabled = true;
     return current;
+  }
+  // The transport counts its seeks; a new one lets the next forward jump of
+  // the audible clock (when the new position is heard) split the touch.
+  function observeSeeks(current) {
+    const seeks = current.clock.seeks?.() ?? 0;
+    if (seeks !== current.seeks) { current.seeks = seeks; current.seekAt = performance.now(); current.recorder.expectSeek(true); }
+    else if (current.seekAt && performance.now() - current.seekAt > SEEK_SETTLE_MS) { current.seekAt = 0; current.recorder.expectSeek(false); }
   }
   // The recording on top of a project: closed touches merged, and the lane
   // held at the value being written (held or latched).
@@ -161,6 +171,7 @@ export function createAutomationRecordUI(root, { transport, midi = null, isPerfo
   function move(laneValue) {
     if (!pass) pass = startPass();
     if (!pass) return false;
+    observeSeeks(pass);
     const beat = beatNow(pass.clock), closed = pass.recorder.closed().length;
     const laneSpec = project.nodes.find(n => n.id === pass.armed.node).lanes.find(l => l.id === pass.armed.lane);
     const value = Math.min(laneSpec.max, Math.max(laneSpec.min, laneValue));

@@ -230,14 +230,15 @@ export function heardValue(project, link, beat) {
  * The state machine of one recording pass. mode 'touch' writes while the
  * control moves (release() ends the touch and the lane's own curve resumes);
  * 'latch' keeps writing the last value until stop(). tick(beat) follows the
- * transport between moves: a jump back (loop wrap, seek) or forward by more
- * than `seekBeats` (a seek; the coordinator ticks every 50 ms, so normal play
- * advances far less) closes the touch and, when still held or latched, starts
- * a new one at the new position, so beats that were never played keep their
- * points.
+ * transport between moves. A jump back (loop wrap, seek), or a jump forward
+ * that is a seek, closes the touch and, when still held or latched, starts a
+ * new one at the new position, so beats that were never played keep their
+ * points. A forward jump counts as a seek after expectSeek() (the transport
+ * reported one) when it exceeds `nearBeats`; otherwise only beyond
+ * `seekBeats`, a fallback far larger than any audible-clock catch-up.
  */
-export function createLaneRecorder({ mode = 'touch', seekBeats = 1 } = {}) {
-  let touch = null, held = false, last = null, value = null, moved = null;
+export function createLaneRecorder({ mode = 'touch', seekBeats = 4, nearBeats = .25 } = {}) {
+  let touch = null, held = false, last = null, value = null, moved = null, expecting = false;
   const touches = [];
   const close = (end = last) => {
     if (touch && end !== null && touch.points.at(-1).beat < end) touch.points.push({ beat: end, value });
@@ -246,7 +247,9 @@ export function createLaneRecorder({ mode = 'touch', seekBeats = 1 } = {}) {
   };
   const begin = beat => { touch = { points: [{ beat, value }] }; };
   function follow(beat) {
-    if (last !== null && (beat < last - WRAP_BEATS || beat > last + seekBeats)) {
+    const forward = last !== null && beat > last + (expecting ? nearBeats : seekBeats);
+    if (last !== null && (beat < last - WRAP_BEATS || forward)) {
+      expecting = false;
       const keep = touch && (held || mode === 'latch');
       close();
       last = beat;
@@ -257,6 +260,8 @@ export function createLaneRecorder({ mode = 'touch', seekBeats = 1 } = {}) {
   }
   return {
     get active() { return !!touch; },
+    /** The transport reported a seek (true), or it has settled (false). */
+    expectSeek(on = true) { expecting = !!on; },
     /** The value being written (held or latched), or null. */
     get value() { return touch ? value : null; },
     get count() { return touches.length + (touch ? 1 : 0); },

@@ -23,9 +23,9 @@ const doc = { createElement: tag => fakeElement(doc, tag) };
 
 // Fake transport whose record clock the test drives.
 function rig({ version = 2, mode = 'touch', performing = () => false, canRecord = () => true, midi = null } = {}) {
-  let beat = 0, playing = true;
+  let beat = 0, playing = true, seeks = 0;
   const bpm = 60; // 1 beat = 1 s
-  const transport = { recordClock: () => playing ? { seconds: () => beat * 60 / bpm, running: () => playing } : null };
+  const transport = { recordClock: () => playing ? { seconds: () => beat * 60 / bpm, running: () => playing, seeks: () => seeks } : null };
   const project = {
     id: 'p1', version, bpm, sample_rate: 44100,
     nodes: [
@@ -45,7 +45,7 @@ function rig({ version = 2, mode = 'touch', performing = () => false, canRecord 
   rec.setProject(project);
   // mode select is root.children[2]
   root.children[2].value = mode; root.children[3].value = '0'; root.children[4].value = 'linear';
-  return { rec, root, project, log, set beat(b) { beat = b; }, get beat() { return beat; }, stop() { playing = false; rec.transportPlaying(false); }, play() { playing = true; } };
+  return { rec, root, project, log, set beat(b) { beat = b; }, get beat() { return beat; }, stop() { playing = false; rec.transportPlaying(false); }, play() { playing = true; }, seek(b) { seeks++; beat = b; } };
 }
 const pan = (value, drag = true) => ({ nodeIndex: 1, name: 'pan', value, drag });
 const lanePoints = c => c.project.nodes[0].lanes[0].points;
@@ -182,4 +182,20 @@ test('opening another project mid-pass says the pass was discarded', () => {
   assert.match(r.root.children[6].textContent, /Recording discarded: another project was opened/);
   assert.equal(r.rec.release([pan(.4)]).length, 1, 'no stale key');
   r.rec.destroy();
+});
+
+test('an audible-clock catch-up is not a seek; a reported seek is (one sweep stays one touch)', async () => {
+  const r = rig({ mode: 'latch' });
+  r.rec.armLane('auto', 'pan');
+  r.beat = 1; r.rec.capture([pan(.01)]); r.rec.capture([pan(.5)]); r.rec.release([pan(.5)]);
+  r.beat = 1.1; await wait(70);
+  r.beat = 2.5; await wait(70); // 1.4 s ahead in one tick (worker catch-up, latency change): playback
+  r.beat = 2.6; await wait(70);
+  r.seek(30); await wait(70); // a reported seek: 27 s ahead
+  r.beat = 30.5; await wait(70); r.stop();
+  const pts = lanePoints(r.log.commits[0]);
+  r.rec.destroy();
+  assert.match(r.root.children[6].textContent, /2 touches/, 'split only at the seek');
+  assert.ok(pts.some(p => p.beat === 20 && p.value === .8), `skipped beats keep their points: ${JSON.stringify(pts)}`);
+  assert.ok(pts.some(p => p.beat >= 2.5 && p.beat <= 2.7 && Math.abs(p.value - .5) < .01), 'the latch ran on through the catch-up');
 });
