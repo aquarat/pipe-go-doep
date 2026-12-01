@@ -63,7 +63,8 @@ async function armFromBar(page, mode = 'touch') {
 async function play(page) {
   await page.click('#transport-play');
   await page.waitForFunction(() => document.querySelector('#transport-play').textContent === 'Pause');
-  await page.waitForTimeout(300);
+  // Until the song is heard (the position moves), however long the first block takes.
+  await page.waitForFunction(() => Number(document.querySelector('#transport-seek').value) >= .3, null, { timeout: 20000 });
 }
 
 test('CC still turning when the transport stops: the post-stop moves are committed, and the engine is not left on a preview', { timeout: 60000 }, async () => {
@@ -115,16 +116,24 @@ test('moving another mapped control during a held touch keeps the held lane in t
     await setup(page, p => { withLane([{ beat: 0, value: 0 }])(p); p._ui.midi_map.push({ cc: 22, node: 'melody_level', param: 'gain', min: 0, max: 1 }); });
     await armFromBar(page);
     await play(page);
+    // Wait on the engine's state rather than fixed delays (a slow machine
+    // delivers previews late); repeating the pan CC keeps its touch held
+    // (a CC touch releases after 300 ms idle).
     const seen = await page.evaluate(async () => {
-      const wait = ms => new Promise(r => setTimeout(r, ms)), lane = () => JSON.parse(window.engineJSON).nodes.find(n => n.id === 'auto').lanes[0].points;
+      const wait = ms => new Promise(r => setTimeout(r, ms)), engine = () => JSON.parse(window.engineJSON);
+      const lane = () => engine().nodes.find(n => n.id === 'auto').lanes[0].points, gain = () => engine().nodes.find(n => n.id === 'melody_level').params.gain;
+      const until = async (ok, keep) => { for (let t = 0; t < 100 && !ok(); t++) { keep?.(); await wait(50); } return ok(); };
       for (let v = 64; v <= 120; v += 8) { midiSend([0xb0, 21, v]); await wait(20); }
-      await wait(60); // the last move's preview (throttled to 16 ms, twice) has gone out; still held (< 300 ms idle)
+      const hold = () => midiSend([0xb0, 21, 120]);
+      const target = -1 + 2 * 120 / 127; // v2: the lane's 0 plus the knob offset the CC sets
+      const settled = await until(() => lane().length === 1 && Math.abs(lane()[0].value - target) < 1e-4, hold);
       const held = lane();
-      midiSend([0xb0, 22, 30]); await wait(60); // another knob, while the pan touch is still held
-      return { held, during: lane(), gain: JSON.parse(window.engineJSON).nodes.find(n => n.id === 'melody_level').params.gain };
+      midiSend([0xb0, 22, 30]); // another knob, while the pan touch is still held
+      const heard = await until(() => Math.abs(gain() - 30 / 127) < .01, hold);
+      return { settled, heard, held, during: lane(), gain: gain() };
     });
-    assert.equal(seen.held.length, 1, 'held lane previewed');
+    assert.ok(seen.settled, `the held lane reached the CC's value: ${JSON.stringify(seen)}`);
+    assert.ok(seen.heard, `the other knob is heard: ${JSON.stringify(seen)}`);
     assert.deepEqual(seen.during, seen.held, `the other knob's preview dropped the held lane: ${JSON.stringify(seen)}`);
-    assert.ok(Math.abs(seen.gain - 30 / 127) < .01, `and the other knob is heard too: ${JSON.stringify(seen)}`);
   } finally { await browser.close(); }
 });

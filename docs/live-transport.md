@@ -68,6 +68,12 @@ timeouts/fatal errors terminate that worker, and a later play starts a fresh one
 - `audibleTime(at)`: in play mode, the transport seconds being heard at
   `performance.now()` time `at`, from the last worklet report less the context's
   output and base latency; otherwise the current position. Recording uses it.
+  It extrapolates from the report only while the report says `running` (the
+  worklet is playing blocks: not before the first block after Play or a seek,
+  not while starved by an underrun); otherwise it holds the reported position.
+  Extrapolating through those stalls ran the clock ahead and then jumped it
+  back by up to a few hundred milliseconds when the next report came, which
+  automation recording took for a loop wrap.
 - `state.monitoring` is true in monitor mode; `playing` and `buffering` stay false
   there and `onTime` does not move. Parameter edits preview in monitor mode as
   they do while playing. A failure stops to idle rather than monitor, so it cannot

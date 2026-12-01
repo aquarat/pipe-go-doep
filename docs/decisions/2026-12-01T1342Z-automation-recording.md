@@ -49,8 +49,21 @@ already had a per-lane **● Rec** toggle waiting for a recorder.
   transport reports seeks: `recordClock().seeks()` counts them, and after a
   new one the next forward jump over 0.15 s (within 1.5 s) is the seek
   landing. Unreported jumps split only beyond 2 s, clearly not playback.
-  Backward jumps need no report: playback never runs backwards. Live mode
+  Backward jumps need no report: playback never runs backwards — once the
+  audible clock stopped running ahead of the audio (below). Live mode
   starting mid-pass ends the pass.
+- **The audible clock holds while the audio does.** On the deployed site
+  (slower to produce the first block, more dropouts) the record clock
+  extrapolated from the worklet's last report while nothing played (after
+  Play until the first block; during an underrun), ran ahead by up to
+  0.4 beat, then jumped back, and the recorder split a single sweep at the
+  "loop wrap". The worklet's reports now say whether its position is
+  `running`, and `audibleTime` extrapolates only then. Moves made while the
+  audio is stalled are recorded at the stalled position: that is what is
+  heard.
+- **A dial drag's last position is recorded** from its commit, since the last
+  throttled preview may have come a few pointer moves earlier (a CC's commit
+  comes after 300 ms idle and is not a move).
 - **Merging keeps the rest of the lane.** A touch replaces the lane's points
   between its first and last beat; edge points 1/960 beat outside restore the
   old curve (curved segments cut there are sampled as 8 linear steps). RDP

@@ -43,6 +43,7 @@ test('one recorder armed from the MIDI map, lane editor or bar records CCs and d
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#title').textContent === 'Lantern Duel');
     const project = async () => JSON.parse(await page.locator('#editor').inputValue());
+    const heardPast = seconds => page.waitForFunction(s => Number(document.querySelector('#transport-seek').value) >= s, seconds, { timeout: 20000 });
     const statusIs = pattern => page.waitForFunction(source => new RegExp(source).test(document.querySelector('#status').textContent), pattern.source);
     const bar = page.locator('#automation-record');
     const recordedPass = async () => {
@@ -98,12 +99,14 @@ test('one recorder armed from the MIDI map, lane editor or bar records CCs and d
     // Play, sweep CC 21 from 0 to 127, hold, then stop.
     await page.click('#transport-play');
     await page.waitForFunction(() => document.querySelector('#transport-play').textContent === 'Pause');
-    await page.waitForTimeout(300);
-    const swept = await page.evaluate(async () => {
+    // Wait until the song is heard (the position moves), not a fixed time:
+    // a slower machine or network takes longer before the first block plays.
+    await heardPast(.3);
+    const [swept, sweptEnd] = await page.evaluate(async () => {
       const from = performance.now();
       for (let v = 0; v <= 127; v += 8) { midiSend([0xb0, 21, v]); await new Promise(r => setTimeout(r, 25)); }
       midiSend([0xb0, 21, 127]);
-      return from;
+      return [from, performance.now()];
     });
     await page.waitForFunction(() => /Recording auto\.pan/.test(document.querySelector('.automation-record-state').textContent));
     // While moving, the live synth plays the lane held at the user's value.
@@ -128,7 +131,11 @@ test('one recorder armed from the MIDI map, lane editor or bar records CCs and d
     assert.ok(Math.abs(sweep[0].value - -.5) < .01, `sweep starts at 0.5 − 1: ${sweep[0].value}`);
     assert.equal(sweep.at(-1).value, 1);
     // The touch ends at the last move (the CC going idle releases it).
-    assert.ok(sweep.at(-1).beat - sweep[0].beat > .5 && sweep.at(-1).beat - sweep[0].beat < 2, `about 0.45 s at 160 BPM: ${JSON.stringify(points)}`);
+    // It spans no more song time than the sweep took (at 160 BPM) plus the
+    // 16 ms preview throttle, not the 300 ms idle that released it. (Less is
+    // fine: on a slow machine the heard position stalls during dropouts.)
+    const span = sweep.at(-1).beat - sweep[0].beat, wall = (sweptEnd - swept) / 1000 * 160 / 60;
+    assert.ok(span > 0 && span <= wall + .1, `span ${span} beats for a ${wall}-beat sweep: ${JSON.stringify(points)}`);
     assert.equal(after.nodes.find(n => n.id === 'melody_pan').params?.pan, undefined, 'the knob itself is not moved');
 
     // One undo step restores the lane.
@@ -145,7 +152,7 @@ test('one recorder armed from the MIDI map, lane editor or bar records CCs and d
     const dial = rack.locator('.rack-module').filter({ hasText: 'melody_pan' }).locator('.rack-param[data-parameter="pan"]').first();
     await page.click('#transport-play');
     await page.waitForFunction(() => document.querySelector('#transport-play').textContent === 'Pause');
-    await page.waitForTimeout(1500); // past the first pass
+    await heardPast(1.5); // past the first pass (it ended near beat 2, 0.75 s)
     await dial.scrollIntoViewIfNeeded();
     const box = await dial.boundingBox();
     const knobText = await dial.locator('.rack-param-value').textContent();
@@ -171,8 +178,12 @@ test('one recorder armed from the MIDI map, lane editor or bar records CCs and d
     assert.ok(lane.length > recorded.length, `drag points added: ${JSON.stringify(lane)}`);
     // [edge before, touch..., edge after]: the touch's first point is near 0.5, not 0.
     const touch = lane.filter(p => p.beat > recorded.at(-1).beat + .01);
-    assert.ok(touch[1].value > .4 && touch[1].value <= .5, `no jump at touch start: ${JSON.stringify(touch)}`);
-    assert.ok(touch.some(p => p.value < .4 && p.value > 0), `the drag moved the pan down relative to 0.5: ${JSON.stringify(touch)}`);
+    // The first recorded sample may come a few pointer moves into the drag on a
+    // slow machine (previews go out once per frame), so it is at most a little
+    // under 0.5, never back at the dial's 0; the drag (24 steps of 0.01 down)
+    // ends at 0.5 − 0.24.
+    assert.ok(touch[1].value > .3 && touch[1].value <= .5, `no jump at touch start: ${JSON.stringify(touch)}`);
+    assert.ok(Math.abs(touch.at(-2).value - .26) < .02, `the drag moved the pan down relative to 0.5: ${JSON.stringify(touch)}`);
     assert.equal(lane.at(-1).value, .5, 'after the touch the lane returns to its own value');
     assert.equal(dragged.nodes.find(n => n.id === 'melody_pan').params?.pan, undefined, 'the dial drag did not set the knob');
     await page.click('#undo');

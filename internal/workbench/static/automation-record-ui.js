@@ -299,7 +299,11 @@ export function createAutomationRecordUI(root, { transport, midi = null, isPerfo
      */
     release(changes) {
       return changes.filter(change => {
-        if (!swallowed.delete(keyOf(change))) return true;
+        if (!swallowed.has(keyOf(change))) return true;
+        // The commit carries the final position, which the last throttled
+        // preview may not have: record it before the touch ends.
+        if (pass && change.drag) api.capture([change]); // (a CC commit comes 300 ms idle later: not a move)
+        swallowed.delete(keyOf(change));
         release(pass && change.drag ? beatNow(pass.clock) : undefined);
         showKnob(change);
         return false;

@@ -49,7 +49,10 @@ class LivePCMProcessor extends AudioWorkletProcessor {
   report(extra = {}) {
     this.port.postMessage({ type: 'progress', epoch: this.epoch,
       consumed: this.consumed, consumedBlocks: this.consumedBlocks, position: this.position,
-      queued: this.frames - this.cursor, buffering: this.active && !this.count, ...extra });
+      queued: this.frames - this.cursor, buffering: this.active && !this.count,
+      // The position is moving with the output clock: playing, not waiting
+      // for the first block or starved (the client extrapolates only then).
+      running: this.active && this.started && !this.starved, ...extra });
   }
   process(inputs, outputs) {
     const output = outputs[0];

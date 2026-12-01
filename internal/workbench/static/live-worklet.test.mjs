@@ -87,3 +87,20 @@ test('loop seam follows block positions and fades discontinuous boundaries', () 
   assert.ok(Math.abs(out[481]) < .003);
   assert.equal(p.position, 1220); assert.equal(p.consumed, 700);
 });
+
+test('reports say whether the position is running with the output clock', () => {
+  const p = processor();
+  const last = () => p.messages.filter(m => m.type === 'progress').at(-1);
+  assert.equal(last().running, false, 'reset: nothing played yet');
+  p.message({ type: 'start', epoch: p.epoch });
+  assert.equal(last().running, false, 'started, still waiting for the first block');
+  block(p, 1024);
+  for (let i = 0; i < 4; i++) render(p);
+  assert.equal(last().running, true, 'playing');
+  for (let i = 0; i < 8; i++) render(p); // the queue runs dry
+  const starved = p.messages.filter(m => m.type === 'progress' && m.underrun).at(-1);
+  assert.equal(starved.running, false, 'starved: the position stalls');
+  block(p, 1024, 1024);
+  for (let i = 0; i < 4; i++) render(p);
+  assert.equal(last().running, true, 'playing again');
+});

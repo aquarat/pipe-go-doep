@@ -161,7 +161,10 @@ export function createLiveTransport({ onState, onTime, onError, onProbe, onClips
         consumedBlocks = Math.max(consumedBlocks, data.consumedBlocks);
         if (audible()) {
           const at = performance.now();
-          progressAt = { position: data.position, at };
+          // Extrapolate only while the worklet's position moves with the output
+          // (not before the first block plays, not while starved), so the
+          // audible clock never runs ahead and then jumps back.
+          progressAt = { position: data.position, at, running: data.running !== false };
           let clips = null;
           while (clipStates.length && clipStates[0].frame <= data.position) clips = clipStates.shift();
           if (clips) callback(onClips, clips);
@@ -465,7 +468,8 @@ export function createLiveTransport({ onState, onTime, onError, onProbe, onClips
     audibleTime(at = performance.now()) {
       if (mode !== 'play' || !progressAt) return state.position;
       const latency = (context?.outputLatency || 0) + (context?.baseLatency || 0);
-      return Math.max(0, progressAt.position / sourceRate + (at - progressAt.at) / 1000 - latency);
+      const elapsed = progressAt.running ? (at - progressAt.at) / 1000 : 0;
+      return Math.max(0, progressAt.position / sourceRate + elapsed - latency);
     },
     destroy() {
       if (destroyed) return;
