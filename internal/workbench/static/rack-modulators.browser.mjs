@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const model = Buffer.from(await readFile(new URL('./rack-model.js', import.meta.url), 'utf8')).toString('base64');
-const js = (await readFile(new URL('./rack-view.js', import.meta.url), 'utf8')).replace("'./rack-model.js'", `'data:text/javascript;base64,${model}'`);
+import { inlineSource } from './inline-modules.mjs';
+const js = await inlineSource(new URL('./rack-view.js', import.meta.url));
 const css = await readFile(new URL('./rack-view.css', import.meta.url), 'utf8');
 
 // The docs/modules.md demo patch.
@@ -43,9 +43,9 @@ test('table, lfo and ahd modules show their ports, params, icons and cables', as
   assert.equal(await page.locator('.rack-cable').count(), project.connections.length + 2);
   const ports = (key, direction) => page.locator(`[data-node-key="${key}"] [data-direction="${direction}"]`).evaluateAll(els => els.map(el => el.dataset.port));
   assert.deepEqual(await ports('node:1', 'output'), ['freq', 'ratio', 'level']);
-  assert.deepEqual(await ports('node:1', 'input'), ['freq', 'trigger']);
+  assert.deepEqual(await ports('node:1', 'input'), ['freq', 'trigger', 'step']);
   assert.deepEqual(await ports('node:3', 'input'), ['rate', 'trigger', 'depth', 'offset']);
-  assert.deepEqual(await ports('node:4', 'input'), ['trigger']);
+  assert.deepEqual(await ports('node:4', 'input'), ['trigger', 'attack', 'hold', 'decay']);
   for (const [key, type, params] of [['node:1', 'table', ['step', 'step_beats', 'loop', 'length']], ['node:3', 'lfo', ['shape', 'sync_beats', 'mode']], ['node:4', 'ahd', ['attack', 'hold', 'decay', 'curve']]]) {
     const card = page.locator(`article.rack-module[data-node-key="${key}"]`);
     assert.equal(await card.getAttribute('data-module-type'), type);

@@ -2,8 +2,11 @@ const START_TIMEOUT = 30_000;
 const REQUEST_TIMEOUT = 90_000;
 const MAX_JSON_BYTES = 2 << 20;
 // Live input keeps a short queue so keys sound quickly; playback without it
-// keeps the larger, safer one.
-const PLAY_AHEAD = .1, PLAY_REFILL = .055, PLAY_BLOCK = 2048;
+// keeps the larger, safer one. A refill read must finish before the queue it
+// starts from drains: 1024-frame (23ms) reads starting below 75ms leave more than
+// twice the read's own length for it, which absorbs a checkpoint save or
+// Go GC on a slow (efficiency) core. 2048-frame reads below 55ms left about one.
+const PLAY_AHEAD = .1, PLAY_REFILL = .075, PLAY_BLOCK = 1024;
 // The worklet holds at most 120ms, so the live queue stays below that.
 const LIVE_BLOCK = 1024, LIVE_AHEAD_MIN = .02, LIVE_AHEAD_MAX = .1;
 

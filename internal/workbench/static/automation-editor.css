@@ -1,0 +1,54 @@
+.automation-editor { --ae-bg: var(--bg, #10151e); --ae-panel: var(--panel, #17202c); --ae-line: var(--line, #2b3746); --ae-ink: var(--ink, #e5edf7); --ae-muted: var(--muted, #94a2b8); --ae-accent: var(--accent, #c2f970); --ae-lane: #e58fc4; color: var(--ae-ink); min-width: 0; width: 100%; margin-top: 12px; font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.automation-editor *, .automation-editor *::before, .automation-editor *::after { box-sizing: border-box; }
+.automation-editor .ae-panel { border: 1px solid var(--ae-line); border-radius: 10px; background: var(--ae-bg); overflow: hidden; }
+.automation-editor .ae-summary { display: flex; align-items: baseline; gap: 10px; padding: 9px 12px; background: var(--ae-panel); cursor: pointer; }
+.automation-editor .ae-summary strong { color: var(--ae-accent); font-size: 11px; letter-spacing: .07em; text-transform: uppercase; }
+.automation-editor .ae-meta { color: var(--ae-muted); font-size: 11px; }
+.automation-editor .ae-toolbar, .automation-editor .ae-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: var(--ae-panel); border-top: 1px solid var(--ae-line); }
+.automation-editor .ae-field { display: inline-flex; align-items: center; gap: 4px; color: var(--ae-muted); font-size: 11px; }
+.automation-editor button, .automation-editor input, .automation-editor select { font: inherit; color: inherit; }
+.automation-editor .ae-button, .automation-editor select, .automation-editor input[type="number"], .automation-editor .ae-lane-id { min-height: 28px; border: 1px solid var(--ae-line); border-radius: 5px; padding: 2px 7px; background: var(--ae-bg); }
+.automation-editor .ae-button { cursor: pointer; white-space: nowrap; }
+.automation-editor .ae-button:hover:not(:disabled) { color: var(--ae-accent); border-color: var(--ae-accent); }
+.automation-editor button:disabled, .automation-editor select:disabled, .automation-editor input:disabled { opacity: .4; cursor: default; }
+.automation-editor :focus-visible { outline: 2px solid var(--ae-accent); outline-offset: -2px; }
+.automation-editor input[type="range"] { width: 90px; accent-color: var(--ae-accent); }
+.automation-editor .ae-footer input[type="number"] { width: 92px; }
+.automation-editor .ae-info { margin-right: auto; color: var(--ae-muted); font-size: 11px; }
+.automation-editor .ae-help { margin: 0; padding: 6px 12px 9px; color: var(--ae-muted); font-size: 10.5px; border-top: 1px solid var(--ae-line); }
+.automation-editor .ae-empty { margin: 0; padding: 14px 12px; color: var(--ae-muted); }
+/* The 144 px head column matches the score arrangement's track column, so lanes line up with the piano rolls. */
+.automation-editor .ae-lane, .automation-editor .ae-scroll-row { display: grid; grid-template-columns: 144px minmax(0, 1fr); border-top: 1px solid var(--ae-line); }
+.automation-editor .ae-lane.is-active .ae-lane-head { box-shadow: inset 3px 0 var(--ae-lane); }
+.automation-editor .ae-lane-head { display: grid; align-content: start; gap: 3px; padding: 4px 5px 4px 7px; min-width: 0; border-right: 1px solid var(--ae-line); background: var(--ae-panel); font-size: 10px; }
+.automation-editor .ae-lane-id { width: 100%; min-height: 22px; padding: 1px 5px; color: var(--ae-lane); font-weight: 600; }
+.automation-editor .ae-lane-bounds { display: grid; grid-template-columns: 1fr 1fr auto; gap: 3px; align-items: center; }
+.automation-editor .ae-lane-bounds .ae-field { gap: 2px; font-size: 9px; min-width: 0; }
+.automation-editor .ae-lane-bound { width: 100%; min-width: 0; min-height: 20px !important; padding: 0 3px !important; font-size: 10px; }
+.automation-editor .ae-lane-remove { min-height: 20px; padding: 0 5px; }
+.automation-editor .ae-lane-targets { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ae-muted); }
+.automation-editor .ae-lane-targets select { width: 100%; min-height: 20px; padding: 0 3px; font-size: 10px; }
+.automation-editor .ae-plot { display: block; width: 100%; height: 76px; cursor: crosshair; touch-action: none; user-select: none; background: #0c1118; }
+.automation-editor .ae-plot:focus-visible { outline-offset: -2px; }
+.automation-editor .ae-grid { stroke: #ffffff10; stroke-width: 1; }
+.automation-editor .ae-bars { stroke: #ffffff26; stroke-width: 1; }
+.automation-editor .ae-past-end { fill: #f0903a14; }
+.automation-editor .ae-loop { fill: #c2f97014; stroke: #c2f97055; stroke-dasharray: 3 3; }
+.automation-editor .ae-curve { fill: none; stroke: var(--ae-lane); stroke-width: 1.6; }
+.automation-editor .ae-point { fill: #0c1118; stroke: var(--ae-lane); stroke-width: 1.6; cursor: grab; }
+.automation-editor .ae-point[data-curve="step"] { rx: 1; }
+.automation-editor .ae-point.is-selected { fill: var(--ae-lane); }
+.automation-editor .ae-point.is-cursor { stroke: var(--ae-accent); stroke-width: 2.2; }
+.automation-editor .is-dragging .ae-point { cursor: grabbing; }
+.automation-editor .ae-box { fill: #c2f97018; stroke: var(--ae-accent); stroke-dasharray: 4 3; }
+.automation-editor .ae-playhead { stroke: var(--ae-accent); stroke-width: 1.5; }
+.automation-editor .ae-scroll { overflow-x: auto; overflow-y: hidden; height: 14px; }
+.automation-editor .ae-scroll-space { height: 1px; }
+.automation-editor .ae-scroll-row > span { border-right: 1px solid var(--ae-line); background: var(--ae-panel); }
+@media (max-width: 600px) {
+  .automation-editor .ae-lane, .automation-editor .ae-scroll-row { grid-template-columns: 112px minmax(0, 1fr); }
+}
+.automation-editor .ae-lane-bounds:has(.ae-lane-arm) { grid-template-columns: 1fr 1fr auto auto; }
+.automation-editor .ae-lane-arm { min-height: 20px; padding: 0 4px; font-size: 9px; }
+.automation-editor .ae-lane-arm[aria-pressed="true"] { color: #fff; background: #c8323c; border-color: #ff6b6b; }
+.automation-editor .ae-lane.is-armed .ae-plot { box-shadow: inset 0 0 0 1px #ff6b6b88; }

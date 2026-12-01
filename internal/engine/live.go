@@ -29,6 +29,8 @@ type unitRamp struct {
 	from, to           []float64
 	fixedFrom, fixedTo dsp.Parameters
 	connected          []bool
+	// knobFrom/knobTo are the knob parts of this unit's cables, in cable order.
+	knobFrom, knobTo []float64
 }
 
 type parameterRamp struct {
@@ -107,6 +109,9 @@ func (p *Patch) clone() *Patch {
 				copy.perf = &perf
 			}
 			c.units[i].module = &copy
+		} else if a, ok := u.module.(*automation); ok {
+			copy := *a // cursors are an array; lanes are immutable and shared
+			c.units[i].module = &copy
 		} else {
 			c.units[i].module = dsp.Clone(u.module)
 		}
@@ -126,6 +131,11 @@ func (p *Patch) stateBytes() int64 {
 				if fx := seq.events[i].FX; fx != nil && (i == 0 || seq.events[i-1].FX != fx) {
 					n += int64(unsafe.Sizeof(*fx)) + int64(len(fx.Arp))*8
 				}
+			}
+		} else if a, ok := u.module.(*automation); ok {
+			n += int64(unsafe.Sizeof(*a)) + 64
+			for _, l := range a.lanes {
+				n += int64(len(l.start))*(8+8+1+8+8) + int64(unsafe.Sizeof(l)) + 64
 			}
 		} else {
 			n += dsp.StateBytes(u.module)
@@ -172,6 +182,9 @@ func (s *Stream) step(advance bool) (float64, float64, error) {
 				if !ramp.connected[j] {
 					u.inputs[j] = ramp.from[j] + (ramp.to[j]-ramp.from[j])*fraction
 				}
+			}
+			for k, from := range ramp.knobFrom {
+				u.cables[k].knob = from + (ramp.knobTo[k]-from)*fraction
 			}
 			dsp.RampParameters(u.module, ramp.fixedFrom, ramp.fixedTo, fraction)
 		}
@@ -291,6 +304,9 @@ func (s *Stream) jumpTo(frame int64) {
 		seq.index = sort.Search(len(seq.song), func(i int) bool { return seq.song[i].End > frame })
 		seq.started = sort.Search(len(seq.song), func(i int) bool { return seq.song[i].Start > frame })
 	}
+	for _, a := range s.patch.automations() {
+		a.seek(frame)
+	}
 	s.canonical = false
 }
 
@@ -306,7 +322,7 @@ func sameStructure(a, b *score.Document) bool {
 	}
 	for i, n := range a.Nodes {
 		other := b.Nodes[i]
-		if n.ID != other.ID || n.Type != other.Type || n.Track != other.Track {
+		if n.ID != other.ID || n.Type != other.Type || n.Track != other.Track || !sameLanes(n, other) {
 			return false
 		}
 	}
@@ -353,8 +369,21 @@ func (s *Stream) Update(ctx context.Context, d *score.Document) error {
 		ramp := unitRamp{from: append([]float64(nil), u.inputs...), to: append([]float64(nil), target.inputs...), fixedFrom: dsp.CaptureParameters(u.module), fixedTo: dsp.CaptureParameters(target.module), connected: make([]bool, len(u.inputs))}
 		for j, c := range u.cables {
 			ramp.connected[c.input] = true
-			// Same connections in the same order: adopt the new trims at once.
+			// Same connections in the same order: adopt the new trims at once
+			// and ramp the knob part of a patched input like an unpatched knob.
 			s.patch.units[i].cables[j].scale, s.patch.units[i].cables[j].offset = target.cables[j].scale, target.cables[j].offset
+			if c.knob != target.cables[j].knob && ramp.knobFrom == nil {
+				ramp.knobFrom, ramp.knobTo = make([]float64, len(u.cables)), make([]float64, len(u.cables))
+				for k := range u.cables {
+					ramp.knobFrom[k], ramp.knobTo[k] = u.cables[k].knob, target.cables[k].knob
+				}
+			}
+		}
+		if a, ok := u.module.(*automation); ok {
+			// Lane ids are unchanged (sameStructure): adopt the new points at
+			// once, keeping the position. Values jump to the edited curve.
+			a.lanes = target.module.(*automation).lanes
+			a.seek(a.sample)
 		}
 		r.units[i] = ramp
 	}

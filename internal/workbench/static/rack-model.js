@@ -1,26 +1,77 @@
-// Port order/defaults mirror internal/dsp/dsp.go and engine.sequence.
+// Port order/defaults mirror internal/dsp/dsp.go and engine.sequence. Every
+// input has a knob (its param) and a jack; in score format v2 a patched input
+// receives knob + cable, where an absent knob counts as 0. params are static.
 export const MODULES = {
   sequence: { inputs: {}, outputs: ['freq', 'gate', 'velocity', 'trigger'], family: 'sequence', title: 'Track sequencer' },
   constant: { inputs: { value: 0 }, family: 'control', title: 'Constant voltage' },
-  sine: { inputs: { freq: 440, reset: 0 }, family: 'oscillator', title: 'Sine oscillator' },
-  pulse: { inputs: { freq: 440, duty: 0.5, reset: 0 }, family: 'oscillator', title: 'Pulse oscillator' },
-  triangle: { inputs: { freq: 440, reset: 0 }, family: 'oscillator', title: 'Triangle oscillator' },
-  saw: { inputs: { freq: 440, reset: 0 }, family: 'oscillator', title: 'Saw oscillator' },
-  wavetable: { inputs: { freq: 440, reset: 0 }, params: { bits: 4 }, family: 'oscillator', title: 'Wavetable oscillator' },
+  sine: { inputs: { freq: 440, tune: 0, reset: 0 }, family: 'oscillator', title: 'Sine oscillator' },
+  pulse: { inputs: { freq: 440, tune: 0, duty: 0.5, reset: 0 }, family: 'oscillator', title: 'Pulse oscillator' },
+  triangle: { inputs: { freq: 440, tune: 0, reset: 0 }, family: 'oscillator', title: 'Triangle oscillator' },
+  saw: { inputs: { freq: 440, tune: 0, reset: 0 }, family: 'oscillator', title: 'Saw oscillator' },
+  wavetable: { inputs: { freq: 440, tune: 0, bits: 4, reset: 0 }, family: 'oscillator', title: 'Wavetable oscillator' },
   noise: { inputs: { freq: 8000, reset: 0 }, params: { short: 0 }, family: 'oscillator', title: 'Clocked noise' },
-  adsr: { inputs: { gate: 0, trigger: 0 }, params: { attack: 0.01, decay: 0.1, sustain: 0.7, release: 0.2 }, family: 'envelope', title: 'ADSR envelope' },
+  adsr: { inputs: { gate: 0, trigger: 0, attack: 0.01, decay: 0.1, sustain: 0.7, release: 0.2 }, family: 'envelope', title: 'ADSR envelope' },
   vca: { inputs: { in: 0, gain: 1 }, family: 'amplifier', title: 'Voltage amplifier' },
-  mixer: { inputs: { a: 0, b: 0, c: 0, d: 0 }, params: { gain_a: 1, gain_b: 1, gain_c: 1, gain_d: 1 }, family: 'mixer', title: 'Four-channel mixer' },
+  mixer: { inputs: { a: 0, b: 0, c: 0, d: 0, gain_a: 1, gain_b: 1, gain_c: 1, gain_d: 1 }, family: 'mixer', title: 'Four-channel mixer' },
   pan: { inputs: { in: 0, pan: 0 }, outputs: ['left', 'right'], family: 'mixer', title: 'Stereo panner' },
   lowpass: { inputs: { in: 0, cutoff: 2000 }, family: 'filter', title: 'Low-pass · 12 dB/oct' },
   delay: { inputs: { in: 0, time: 0.25, feedback: 0.3, mix: 0.25 }, family: 'effect', title: 'Fractional delay' },
   drive: { inputs: { in: 0, amount: 2 }, family: 'effect', title: 'Saturation drive' },
   bitcrush: { inputs: { in: 0, bits: 8, rate: 8000 }, family: 'effect', title: 'Bit depth / sample hold' },
   // Table rows live in node.rows (edited in the JSON pane); length 0 = all rows.
-  table: { inputs: { freq: 440, trigger: 0 }, outputs: ['freq', 'ratio', 'level'], params: { step: 0.05, step_beats: 0, loop: 0, length: 0 }, family: 'control', title: 'Table · row transpose / level steps' },
+  table: { inputs: { freq: 440, trigger: 0, step: 0.05 }, outputs: ['freq', 'ratio', 'level'], params: { step_beats: 0, loop: 0, length: 0 }, family: 'control', title: 'Table · row transpose / level steps' },
   lfo: { inputs: { rate: 1, trigger: 0, depth: 1, offset: 0 }, params: { shape: 0, sync_beats: 0, mode: 0 }, family: 'control', title: 'LFO · sine tri saw square random drunk' },
-  ahd: { inputs: { trigger: 0 }, params: { attack: 0.005, hold: 0, decay: 0.2, curve: 0 }, family: 'envelope', title: 'AHD envelope · one-shot' },
+  ahd: { inputs: { trigger: 0, attack: 0.005, hold: 0, decay: 0.2 }, params: { curve: 0 }, family: 'envelope', title: 'AHD envelope · one-shot' },
+  // Breakpoint lanes on the song clock (node.lanes); one output per lane, named
+  // by lane id, so outputs are per node: use moduleOutputs(node), not .outputs.
+  automation: { inputs: {}, outputs: [], dynamicOutputs: true, family: 'control', title: 'Automation · song-time lanes' },
 };
+
+// Score format v2 sums knob and cable (Eurorack style); v1 lets the cable replace the knob.
+export const sums = project => object(project) && typeof project.version === 'number' && project.version >= 2;
+/** Inputs that have a cable, as a Set of "node.port". */
+export const patchedInputs = project => new Set((object(project) && Array.isArray(project.connections) ? project.connections : []).map(c => object(c) && typeof c.to === 'string' ? c.to : '').filter(Boolean));
+/**
+ * Knob editing bounds, the same rule as Go (score format v2): the control's
+ * range unpatched; patched (the knob is then an offset added to the cable)
+ * [min(−span, lo), max(span, hi)] with span = hi − lo, so any value valid
+ * unpatched stays valid when patched. One definition, re-exported by cv-model.js.
+ */
+export function knobBounds(spec, patched) {
+  if (!spec) return null;
+  if (!patched) return { min: spec.min, max: spec.max, bipolar: false };
+  const span = spec.max - spec.min;
+  return { min: Math.min(-span, spec.min), max: Math.max(span, spec.max), bipolar: true };
+}
+/**
+ * The knob rule on every patch change (v2). A knob valid unpatched is valid
+ * patched (knobBounds), but not the other way round, so:
+ * - Newly patched: a knob still at the port default is cleared (0), so a new
+ *   cable never adds the old default on top of its signal; a knob the user
+ *   moved stays and is summed with the cable (Eurorack style).
+ * - Newly unpatched: a knob inside the control's range stays (it becomes the
+ *   value); one outside it (a negative offset, say) is dropped, so the input
+ *   returns to its default.
+ * `before` is the project before the edit; mutates and returns `candidate`.
+ */
+export function rebaseKnobs(before, candidate) {
+  if (!sums(candidate)) return candidate;
+  const was = patchedInputs(before), now = patchedInputs(candidate);
+  const nodes = Array.isArray(candidate.nodes) ? candidate.nodes : [];
+  const knob = ref => {
+    const [id, port] = ref.split('.'), node = nodes.find(n => object(n) && n.id === id), spec = moduleSpec(node?.type);
+    return spec && own(spec.inputs, port) && object(node.params) && own(node.params, port) ? { node, port } : null;
+  };
+  for (const ref of now) if (!was.has(ref)) { const k = knob(ref); if (k && k.node.params[k.port] === moduleSpec(k.node.type).inputs[k.port]) delete k.node.params[k.port]; }
+  for (const ref of was) {
+    if (now.has(ref)) continue;
+    const k = knob(ref); if (!k) continue;
+    const spec = parameterSpec(k.node.type, k.port, candidate.sample_rate), v = k.node.params[k.port];
+    if (!spec || typeof v !== 'number' || !(v >= spec.min && v <= spec.max) || (spec.integer && !Number.isInteger(v))) delete k.node.params[k.port];
+  }
+  return candidate;
+}
+export const settlePatchedKnobs = rebaseKnobs;
 
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -28,6 +79,20 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const identifier = /^[A-Za-z_][A-Za-z0-9_-]{0,63}(?![\s\S])/;
 const validRate = sr => Number.isInteger(sr) && sr >= 8000 && sr <= 96000;
 const moduleSpec = type => typeof type === 'string' && own(MODULES, type) ? MODULES[type] : null;
+// Automation limits mirror internal/score/automation.go.
+export const MAX_LANES = 8, MAX_LANE_POINTS = 4096;
+
+/** A node's output port names: an automation node's lane ids, else its type's outputs. */
+export function moduleOutputs(node) {
+  const spec = object(node) ? moduleSpec(node.type) : null;
+  if (!spec) return [];
+  if (!spec.dynamicOutputs) return spec.outputs || ['out'];
+  const ids = (Array.isArray(node.lanes) ? node.lanes : []).map(lane => object(lane) ? lane.id : '');
+  return [...new Set(ids.filter(id => typeof id === 'string' && identifier.test(id)))];
+}
+
+/** A fresh automation lane: an empty lane is held at min until it has points. */
+export const newLane = (id, min = 0, max = 1) => ({ id, min, max, points: [] });
 
 /** Bounds are constructor bounds, not runtime clamps. step/log are UI hints only. */
 export function parameterSpec(type, name, sampleRate = 48000) {
@@ -63,6 +128,7 @@ export function parameterSpec(type, name, sampleRate = 48000) {
     case 'attack': case 'decay': case 'release': max = 60; step = 0.001; log = true; break;
     case 'gain': case 'gain_a': case 'gain_b': case 'gain_c': case 'gain_d': min = -16; max = 16; break;
     case 'pan': min = -1; break;
+    case 'tune': min = -48; max = 48; step = 0.01; break;
     case 'time': max = 2; step = 0.001; log = true; break;
     case 'feedback': min = -0.99; max = 0.99; step = 0.001; break;
     case 'amount': max = 100; step = 0.1; break;
@@ -74,17 +140,21 @@ export function parameterSpec(type, name, sampleRate = 48000) {
 export function materializeDefaults(project) {
   if (!object(project)) return false;
   let changed = false;
+  const patched = new Set((Array.isArray(project.connections) ? project.connections : []).map(c => object(c) ? c.to : ''));
   for (const node of Array.isArray(project.nodes) ? project.nodes : []) {
     if (!object(node)) continue;
     const module = moduleSpec(node.type);
     if (!module) continue;
     const defaults = { ...module.inputs, ...module.params };
+    // v2: a patched input's knob is an offset; an absent knob is 0, not the default.
+    if (sums(project)) for (const port of Object.keys(module.inputs)) if (patchedInputs(project).has(`${node.id}.${port}`)) delete defaults[port];
     if (!Object.keys(defaults).length) continue;
     // null params decodes as an empty map in Go. Other malformed containers stay intact.
     if (!own(node, 'params') || node.params === null) { node.params = {}; changed = true; }
     if (!object(node.params)) continue;
     for (const [name, value] of Object.entries(defaults)) {
-      if (!own(node.params, name)) { node.params[name] = value; changed = true; }
+      // A patched input's absent knob means 0 (v2 summing), not the default.
+      if (!own(node.params, name) && !patched.has(`${node.id}.${name}`)) { node.params[name] = value; changed = true; }
     }
   }
   if (!own(project, 'output') || project.output === null) { project.output = {}; changed = true; }
@@ -117,8 +187,11 @@ export function editParameter(project, change) {
     if (!moduleSpec(type)) throw Error('Unknown module type.');
     if (node.params != null && !object(node.params)) throw Error('Node params must be an object.');
   }
-  const spec = parameterSpec(type, name, project.sample_rate);
-  if (!spec) throw Error('Unknown parameter or invalid sample rate.');
+  const found = parameterSpec(type, name, project.sample_rate);
+  if (!found) throw Error('Unknown parameter or invalid sample rate.');
+  // A patched input's knob under v2 is a bipolar offset (see knobBounds).
+  const patched = nodeIndex !== null && sums(project) && own(MODULES[type].inputs, name) && patchedInputs(project).has(`${project.nodes[nodeIndex].id}.${name}`);
+  const spec = { ...found, ...knobBounds(found, patched) };
   if (typeof value !== 'number' || !Number.isFinite(value) || value < spec.min || value > spec.max || (spec.integer && !Number.isInteger(value))) {
     throw Error(`${name} must be finite in [${spec.min}, ${spec.max}]${spec.integer ? ' and integer-valued' : ''}.`);
   }
@@ -141,7 +214,7 @@ function validateRoutes(project) {
     const parts = typeof ref === 'string' ? ref.split('.') : [];
     if (parts.length !== 2 || !parts.every(part => identifier.test(part))) throw Error('Invalid node.port reference.');
     const [id, port] = parts, node = nodes.get(id), module = moduleSpec(node?.type);
-    const ports = module ? direction === 'from' ? module.outputs || ['out'] : Object.keys(module.inputs) : [];
+    const ports = module ? direction === 'from' ? moduleOutputs(node) : Object.keys(module.inputs) : [];
     if (!ports.includes(port)) throw Error(`Unknown ${direction === 'from' ? 'output' : 'input'} port: ${ref}.`);
     return id;
   }
@@ -188,7 +261,7 @@ export function reconnectProject(project, change) {
     candidate.connections[index][change.end] = change.ref;
   }
   validateRoutes(candidate);
-  return candidate;
+  return rebaseKnobs(project, candidate);
 }
 
 // ---------------------------------------------------------------------------
@@ -196,7 +269,7 @@ export function reconnectProject(project, change) {
 // routing, macros and MIDI CC maps. Every edit returns an independent
 // candidate (or throws) and never mutates the supplied project.
 
-const CONTROL_TYPES = new Set(['sequence', 'constant', 'adsr', 'ahd', 'lfo', 'table']);
+const CONTROL_TYPES = new Set(['sequence', 'constant', 'adsr', 'ahd', 'lfo', 'table', 'automation']);
 const AUDIO_INPUTS = ['in', 'a', 'b', 'c', 'd'], GATE_PORTS = ['gate', 'trigger', 'reset'];
 const PITCH_OUTPUTS = { sequence: 'freq', table: 'freq' };
 const MIXER_INPUTS = ['a', 'b', 'c', 'd'];
@@ -266,7 +339,7 @@ export function addConnection(project, from, to, trim) {
   if (trim) applyTrim(connection, trim);
   candidate.connections.push(connection);
   validateRoutes(candidate);
-  return candidate;
+  return rebaseKnobs(project, candidate);
 }
 
 export function removeConnection(project, index) {
@@ -274,7 +347,7 @@ export function removeConnection(project, index) {
   const candidate = structuredClone(project);
   if (!Number.isInteger(index) || index < 0 || index >= connectionList(candidate).length) throw Error('The selected connection no longer exists.');
   candidate.connections.splice(index, 1);
-  return candidate;
+  return rebaseKnobs(project, candidate);
 }
 
 /** Module types the rack can add (a sequence needs a track, so it is not offered). */
@@ -313,7 +386,7 @@ export function proposeAutoRoutes(project, nodeIndex, { track = '' } = {}) {
     else if (seq && port === 'trigger' && node.type !== 'lfo') want(`${seq.id}.trigger`, to);
     else if (port === 'in') { const source = freeAudioSources(project, node.id).at(-1); if (source) want(`${source.id}.out`, to); }
   }
-  const outputs = spec.outputs || ['out'];
+  const outputs = moduleOutputs(node);
   if (outputs.includes('out') && portSignal(node.type, 'out', 'output') === 'audio' && node.type !== 'mixer') {
     const mixer = nodes.find(n => object(n) && n.type === 'mixer' && n.id !== node.id && MIXER_INPUTS.some(p => !occupied.has(`${n.id}.${p}`)));
     if (mixer) want(`${node.id}.out`, `${mixer.id}.${MIXER_INPUTS.find(p => !occupied.has(`${mixer.id}.${p}`))}`);
@@ -336,7 +409,8 @@ export function addModule(project, type, { autoRoute = true, track = '' } = {}) 
   let candidate = structuredClone(project);
   candidate.nodes = nodeList(candidate);
   const id = freshID(candidate, type), index = candidate.nodes.length;
-  candidate.nodes.push({ id, type, params: { ...spec.inputs, ...spec.params } });
+  // An automation node needs a lane (and takes no params); the lane editor fills it.
+  candidate.nodes.push(spec.dynamicOutputs ? { id, type, lanes: [newLane('lane_1')] } : { id, type, params: { ...spec.inputs, ...spec.params } });
   const routes = autoRoute ? proposeAutoRoutes(candidate, index, { track }) : [];
   for (const route of routes) candidate = addConnection(candidate, route.from, route.to);
   return { project: candidate, id, index, routes };
@@ -355,6 +429,7 @@ export function removeModule(project, index) {
   candidate.nodes.splice(index, 1);
   const before = connectionList(candidate).length;
   if (Array.isArray(candidate.connections)) candidate.connections = candidate.connections.filter(c => !ends(c).includes(node.id));
+  rebaseKnobs(project, candidate);
   return { project: candidate, id: node.id, cables: before - connectionList(candidate).length };
 }
 
@@ -410,7 +485,7 @@ export function addMacro(project, target) {
   candidate.nodes = nodeList(candidate);
   const id = freshID(candidate, 'macro'), index = candidate.nodes.length;
   candidate.nodes.push({ id, type: 'constant', params: { value: Number(trim.value.toPrecision(12)) } });
-  candidate = addConnection(candidate, `${id}.out`, target, { scale: trim.scale, offset: trim.offset });
+  candidate = clearKnob(addConnection(candidate, `${id}.out`, target, { scale: trim.scale, offset: trim.offset }), target);
   return { project: candidate, id, index };
 }
 
@@ -421,7 +496,14 @@ export function addMacroTarget(project, macroID, target) {
   if (!macro) throw Error('That macro no longer exists.');
   const value = typeof macro.value === 'number' ? macro.value : object(macro.params) && typeof macro.params.value === 'number' ? macro.params.value : 0;
   const base = inputBase(project, target), trim = macroTrim(base.spec, base.value, value);
-  return addConnection(project, `${macroID}.out`, target, { scale: trim.scale, offset: trim.offset });
+  return clearKnob(addConnection(project, `${macroID}.out`, target, { scale: trim.scale, offset: trim.offset }), target);
+}
+// v2: a macro's trim already reproduces the input's whole value, so its knob part goes (0).
+function clearKnob(candidate, ref) {
+  if (!sums(candidate)) return candidate;
+  const [id, port] = ref.split('.'), node = nodeList(candidate).find(n => object(n) && n.id === id);
+  if (object(node?.params)) delete node.params[port];
+  return candidate;
 }
 
 /** Free (unpatched) inputs of known modules, as node.port references. */
@@ -450,23 +532,34 @@ export function midiMappings(project) {
 /** Mappings a CC event drives: same CC, and the same channel unless the mapping takes any. */
 export const matchMappings = (project, { cc, channel }) => midiMappings(project).filter(m => m.cc === cc && (m.channel === undefined || m.channel === channel));
 
-/** Default CC range for a control: a macro's knob range, two octaves around a log value, else the control's range. */
-export function defaultMappingRange(type, name, value, sampleRate = 48000) {
+/**
+ * Default CC range for a control: a macro's knob range, two octaves around a
+ * log value, else the control's range. A patched input under v2 (`patched`:
+ * its knob is an offset added to the cable) maps over its knob bounds,
+ * ±(max − min) centred on 0, so CC 64 is (nearly) "no offset".
+ */
+export function defaultMappingRange(type, name, value, sampleRate = 48000, patched = false) {
   if (type === 'constant' && name === 'value') return macroRange(value);
   const spec = parameterSpec(type, name, sampleRate);
   if (!spec) return { min: 0, max: 1 };
+  if (patched) { const { min, max } = knobBounds(spec, true); return { min, max }; }
   if (spec.log) return value > 0 ? { min: Math.max(spec.min, value / 4), max: Math.min(spec.max, value * 4) } : { min: spec.min, max: spec.max };
   return spec.max - spec.min <= 1000 ? { min: spec.min, max: spec.max } : { min: -1, max: 1 };
 }
 
-/** CC 0..127 → min..max (geometric for log controls with a positive range), quantized and clamped to the control. */
-export function ccToValue(mapping, cc, spec) {
+/**
+ * CC 0..127 → min..max (geometric for log controls with a positive range),
+ * quantized and clamped to the control's knob bounds (`patched`: a v2
+ * patched input, ±(max − min); see knobBounds).
+ */
+export function ccToValue(mapping, cc, spec, patched = false) {
   const t = Math.min(127, Math.max(0, cc)) / 127, { min, max } = mapping;
   let value = spec?.log && min > 0 && max > 0 ? min * (max / min) ** t : min + (max - min) * t;
   value = Number(value.toPrecision(6));
   if (spec) {
     if (spec.integer) value = Math.round(value);
-    value = Math.min(spec.max, Math.max(spec.min, value));
+    const bounds = knobBounds(spec, patched);
+    value = Math.min(bounds.max, Math.max(bounds.min, value));
   }
   return value;
 }

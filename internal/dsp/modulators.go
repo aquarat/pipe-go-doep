@@ -35,10 +35,13 @@ type table struct {
 	length, loop int
 	step         float64 // samples per row, at least 1
 	row          int
+	synced       bool    // step_beats > 0: the step input is ignored
+	rawStep      float64 // step input as last seen
 	count        int64   // samples since the trigger
 	due          float64 // count at which the next row starts
 	running      bool    // false until the first trigger: sit on row 0
 	wasTrigger   bool
+	sampleRate   float64
 }
 
 func newTable(p ports, v map[string]float64, rows []Row, sr, bpm float64) (Module, error) {
@@ -68,12 +71,25 @@ func newTable(p ports, v map[string]float64, rows []Row, sr, bpm float64) (Modul
 	if err != nil {
 		return nil, err
 	}
+	t.sampleRate, t.synced, t.rawStep = sr, v["step_beats"] > 0, v["step"]
 	t.step = math.Max(1, seconds*sr)
 	t.due = t.step
 	return t, nil
 }
 
 func (t *table) Tick(in, out []float64) {
+	if !t.synced && in[2] != t.rawStep {
+		// The current row keeps its start; only its remaining time stretches.
+		t.rawStep = in[2]
+		step := math.Max(1, bound(in[2], .001, 10)*t.sampleRate)
+		t.due += step - t.step
+		t.step = step
+		// A row already longer than the new step ends now; carrying a due far
+		// below count would advance one row per sample until it caught up.
+		if t.running && t.due < float64(t.count) {
+			t.due = float64(t.count)
+		}
+	}
 	trigger := bound(in[1], 0, 1) > .5
 	if trigger && !t.wasTrigger {
 		t.row, t.count, t.due, t.running = 0, 0, t.step, true
@@ -248,16 +264,41 @@ var expFloor = math.Exp(-math.Log(1000))
 
 // ahd is a one-shot attack-hold-decay envelope started by a rising trigger.
 // Levels are computed from the segment position, not accumulated increments.
+// Positions and lengths are whole samples held in float64 (exact), so a
+// retime can scale a position without rounding it.
 type ahd struct {
 	ports
-	attack, hold, decay int // samples; attack is at least one
+	sampleRate          float64
+	attack, hold, decay float64 // samples; attack is at least one
+	raw                 [3]float64
 	exponential         bool
-	stage, pos          int
+	stage               int
+	pos                 float64
 	from, level         float64
 	wasTrigger          bool
 }
 
+// retime applies new times. Attack and decay keep the fraction already done
+// (their position scales by new/old length, so the level stays continuous and
+// the rest runs at the new rate); hold keeps its elapsed time and ends once
+// that reaches the new hold.
+func (e *ahd) retime(attack, hold, decay float64) {
+	e.raw = [3]float64{attack, hold, decay}
+	a := float64(max(1, frames(bound(attack, 0, maxTime), e.sampleRate)))
+	d := float64(frames(bound(decay, 0, maxTime), e.sampleRate))
+	switch {
+	case e.stage == ahdAttack && a != e.attack:
+		e.pos *= a / e.attack
+	case e.stage == ahdDecay && d != e.decay && e.decay > 0:
+		e.pos *= d / e.decay
+	}
+	e.attack, e.hold, e.decay = a, float64(frames(bound(hold, 0, maxTime), e.sampleRate)), d
+}
+
 func (e *ahd) Tick(in, out []float64) {
+	if in[1] != e.raw[0] || in[2] != e.raw[1] || in[3] != e.raw[2] {
+		e.retime(in[1], in[2], in[3])
+	}
 	trigger := bound(in[0], 0, 1) > .5
 	if trigger && !e.wasTrigger {
 		// Restart from the current level, avoiding a discontinuous drop to zero.
@@ -270,7 +311,7 @@ func (e *ahd) Tick(in, out []float64) {
 	switch e.stage {
 	case ahdAttack:
 		e.pos++
-		e.level = e.from + (1-e.from)*float64(e.pos)/float64(e.attack)
+		e.level = e.from + (1-e.from)*e.pos/e.attack
 		if e.pos >= e.attack {
 			e.stage, e.pos, e.level = ahdHold, 0, 1
 		}
@@ -283,7 +324,7 @@ func (e *ahd) Tick(in, out []float64) {
 			e.stage, e.level = ahdIdle, 0
 			break
 		}
-		x := float64(e.pos) / float64(e.decay)
+		x := e.pos / e.decay
 		e.level = 1 - x
 		if e.exponential {
 			e.level = (math.Exp(-math.Log(1000)*x) - expFloor) / (1 - expFloor)

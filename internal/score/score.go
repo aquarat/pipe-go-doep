@@ -1,4 +1,5 @@
-// Package score parses, validates, and schedules version 1 synthesizer scores.
+// Package score parses, validates, and schedules synthesizer scores. Version 2
+// is current; version 1 documents are migrated on Parse (see Migrate).
 package score
 
 import (
@@ -174,7 +175,8 @@ type Node struct {
 	Type   string             `json:"type"`
 	Params map[string]float64 `json:"params,omitempty"`
 	Track  string             `json:"track,omitempty"`
-	Rows   []Row              `json:"rows,omitempty"` // table nodes only
+	Rows   []Row              `json:"rows,omitempty"`  // table nodes only
+	Lanes  []Lane             `json:"lanes,omitempty"` // automation nodes only
 }
 
 // MaxRows bounds a table node's rows (an M8-style instrument table).
@@ -272,6 +274,7 @@ func Parse(r io.Reader) (*Document, error) {
 	if err := d.Validate(); err != nil {
 		return nil, err
 	}
+	Migrate(d)
 	return d, nil
 }
 
@@ -323,8 +326,8 @@ func (d *Document) Validate() error {
 	if d == nil {
 		return fmt.Errorf("score must be a JSON object")
 	}
-	if d.Version != 1 {
-		return fmt.Errorf("version must be 1")
+	if d.Version != 1 && d.Version != Version {
+		return fmt.Errorf("version must be 1 or 2")
 	}
 	if d.ID != "" && !uuid.MatchString(d.ID) {
 		return fmt.Errorf("id must be a canonical UUID with version 1..8 and variant 8, 9, a, or b")
@@ -455,6 +458,7 @@ func (d *Document) Validate() error {
 		}
 	}
 	nodes := make(map[string]bool, len(d.Nodes))
+	points := 0
 	for _, n := range d.Nodes {
 		if !identifier.MatchString(n.ID) || nodes[n.ID] {
 			return fmt.Errorf("invalid or duplicate node id %q", n.ID)
@@ -470,6 +474,13 @@ func (d *Document) Validate() error {
 		}
 		if err := n.validateRows(); err != nil {
 			return err
+		}
+		count, err := n.validateLanes()
+		if err != nil {
+			return err
+		}
+		if points += count; points > MaxDocumentPoints {
+			return fmt.Errorf("document exceeds %d automation points", MaxDocumentPoints)
 		}
 		if n.Type == "sequence" {
 			if !tracks[n.Track] || len(n.Params) != 0 {

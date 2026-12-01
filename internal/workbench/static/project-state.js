@@ -14,8 +14,31 @@ export function newUUID() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+// Score format: version 2 sums a patched input's knob (its explicit param,
+// 0 when absent) and cable; in version 1 the cable replaced the knob.
+export const SCORE_VERSION = 2;
+
+/**
+ * Upgrade a version 1 project to version 2 in place, as score.Migrate does in
+ * Go: explicit params on patched inputs (which v1 ignored) are deleted, so it
+ * sounds the same. Returns whether it changed anything; other versions are left
+ * for validation to judge.
+ */
+export function migrateProject(value) {
+  if (!value || typeof value !== 'object' || value.version !== 1) return false;
+  const nodes = new Map((Array.isArray(value.nodes) ? value.nodes : []).filter(n => n && typeof n === 'object').map(n => [n.id, n]));
+  for (const c of Array.isArray(value.connections) ? value.connections : []) {
+    const [id, port] = typeof c?.to === 'string' ? c.to.split('.') : [];
+    const params = nodes.get(id)?.params;
+    if (params && typeof params === 'object' && Object.hasOwn(params, port)) delete params[port];
+  }
+  value.version = SCORE_VERSION;
+  return true;
+}
+
 export function prepareProject(value, fallbackID) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('A project must be a JSON object.');
+  migrateProject(value);
   if (!value.id) value.id = UUID.test(fallbackID || '') ? fallbackID : newUUID();
   if (!UUID.test(value.id)) throw Error('Project id must be a UUID.');
   value.id = value.id.toLowerCase();

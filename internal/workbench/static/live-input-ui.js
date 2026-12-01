@@ -1,3 +1,4 @@
+import { createMidiAccess, describeMidi } from './midi-access.js';
 import {
   parseMIDIMessage, createMonoVoice, createRecorder, takeNotes, takeToSteps, midiFile,
   noteName, playableTracks, KEY_SEMITONES,
@@ -14,15 +15,16 @@ const editable = target => !!target && (target.isContentEditable || target.tagNa
 // The live input strip: a MIDI device or the computer keyboard plays one score
 // track through the live engine, and takes can be recorded. The transport owns
 // the audio; this component owns the keyboard state.
-// onControlChange receives MIDI CC events ({type:'cc', channel, cc, value}) for MIDI mapping.
-export function createLiveInputUI(root, { transport, available, onWriteTake, onDownload, onError, onStatus, onControlChange = () => {} }) {
+// midi is the page's shared Web MIDI connection (midi-access.js): this strip
+// shows its status and devices and plays its notes; CCs are the MIDI mapper's.
+export function createLiveInputUI(root, { transport, available, onWriteTake, onDownload, onError, onStatus, midi = createMidiAccess() }) {
   const find = name => root.querySelector(`#${name}`);
   const enabled = find('input-enabled'), track = find('input-track'), midiButton = find('input-midi');
   const keysBox = find('input-keys'), octaveOut = find('input-octave'), noteOut = find('input-note');
   const buffer = find('input-buffer'), record = find('record'), quantise = find('record-quantise');
   const recordState = find('record-state'), write = find('take-write'), download = find('take-midi');
-  const discard = find('take-discard');
-  let project = null, octave = 4, velocity = .8, access = null, keysDown = new Map();
+  const discard = find('take-discard'), midiStatus = find('input-midi-status'), midiDevices = find('input-midi-devices');
+  let project = null, octave = 4, velocity = .8, keysDown = new Map(), hinted = false;
   let previewing = null; // {note, previous track, timer} while the score editor previews a note
   let recording = null, take = null, voiceState = { active: false, note: 60, velocity: 0, retrigger: false };
   const removers = [], windows = new Set();
@@ -117,34 +119,42 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
     showRecord();
   }
 
-  async function connectMIDI() {
-    const nav = root.ownerDocument.defaultView?.navigator || navigator;
-    if (typeof nav.requestMIDIAccess !== 'function') {
-      onError('This browser has no Web MIDI (Safari does not support it). Use the computer keys, or Chrome, Edge or Firefox.');
+  // MIDI notes, pitch bend and sustain play only while Play live is on.
+  // Connecting never turns it on: MIDI learn and CC mapping work without it.
+  function midiMessage(data) {
+    const message = parseMIDIMessage(data);
+    if (!message || message.type === 'cc') return; // CCs belong to the MIDI mapper.
+    if (!enabled.checked) {
+      if (message.type === 'on' && !hinted) { hinted = true; onStatus('MIDI note received. Tick Play live to hear the selected track.'); }
       return;
     }
-    try {
-      access = await nav.requestMIDIAccess({ sysex: false });
-      const attach = () => {
-        const inputs = Array.from(access.inputs.values());
-        for (const input of inputs) input.onmidimessage = event => {
-          const message = parseMIDIMessage(event.data);
-          // Restarts monitor mode after an error; MIDI is not a user gesture,
-          // so a suspended context may still need a click or key.
-          if (message?.type === 'on' && enabled.checked) transport.wake();
-          if (message?.type === 'cc') onControlChange(message);
-          else { if (message?.type === 'on') endPreview(); voice.handle(message); }
-        };
-        const names = inputs.filter(i => i.state !== 'disconnected').map(i => i.name || 'MIDI input');
-        midiButton.textContent = names.length ? `MIDI: ${names.length === 1 ? names[0] : `${names.length} devices`}` : 'MIDI: no devices';
-        midiButton.title = names.join(', ') || 'Connect a MIDI keyboard; it is picked up automatically.';
-      };
-      access.onstatechange = attach; attach();
-      if (!enabled.checked && !enabled.disabled) setEnabled(true);
-      onStatus('MIDI connected. Play to hear the selected track.');
-    } catch (error) {
-      onError(`MIDI access was refused or failed: ${error?.message || error}`);
-    }
+    // Restarts monitor mode after an error; MIDI is not a user gesture,
+    // so a suspended context may still need a click or key.
+    if (message.type === 'on') { transport.wake(); endPreview(); }
+    voice.handle(message);
+  }
+  function connectMIDI() {
+    void midi.request().then(ok => {
+      const { text } = describeMidi(midi.state);
+      if (ok) onStatus(`${text} Notes play while Play live is on; MIDI learn and mapped CCs work either way.`); else onError(text);
+    });
+  }
+  // The Connect MIDI button, a status line and one switch per input.
+  function showMIDI(state) {
+    const { label, text, tone } = describeMidi(state), doc = root.ownerDocument;
+    midiButton.textContent = label;
+    midiButton.title = state.status === 'connected' ? state.inputs.filter(i => i.connected).map(i => i.name).join(', ') || 'Plug in a MIDI device; it is picked up automatically.' : 'Use a MIDI keyboard or controller connected to this computer';
+    midiStatus.textContent = text; midiStatus.dataset.tone = tone;
+    midiDevices.replaceChildren(...state.inputs.map(input => {
+      const label = doc.createElement('label'), box = doc.createElement('input');
+      box.type = 'checkbox'; box.checked = input.enabled; box.disabled = !input.connected; box.dataset.midiDevice = input.id;
+      box.addEventListener('change', () => midi.setEnabled(input.id, box.checked));
+      label.classList.toggle('is-disconnected', !input.connected);
+      label.title = input.connected ? `${input.manufacturer ? input.manufacturer + ' ' : ''}${input.name}: untick to ignore it` : `${input.name} is unplugged; it comes back when plugged in again`;
+      label.append(box, ` ${input.name}${input.connected ? '' : ' (unplugged)'}`);
+      return label;
+    }));
+    midiDevices.hidden = !state.inputs.length;
   }
 
   function key(event) {
@@ -156,7 +166,7 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
       voice.noteOff(keysDown.get(event.code)); keysDown.delete(event.code);
       return;
     }
-    if (!enabled.checked || !keysBox.checked || event.ctrlKey || event.metaKey || event.altKey || editable(event.target)) return;
+    if (!enabled.checked || !keysBox.checked || (down && event.defaultPrevented) || event.ctrlKey || event.metaKey || event.altKey || editable(event.target)) return;
     if (event.code === 'KeyZ' || event.code === 'KeyX' || event.code === 'KeyC' || event.code === 'KeyV') {
       event.preventDefault();
       if (!down || event.repeat) return;
@@ -193,11 +203,12 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
     listen(win, 'keydown', key); listen(win, 'keyup', key); listen(win, 'blur', releaseKeys);
   }
 
-  listen(enabled, 'change', () => setEnabled(enabled.checked));
+  listen(enabled, 'change', () => { hinted = false; setEnabled(enabled.checked); });
   listen(track, 'change', () => { if (previewing) { clearTimeout(previewing.timer); previewing = null; } if (recording) finishRecording(); voice.panic(); keysDown.clear(); send(); });
   listen(keysBox, 'change', () => { if (!keysBox.checked) releaseKeys(); });
   listen(buffer, 'change', () => transport.setInput({ enabled: enabled.checked, ...bufferSetting() }));
-  listen(midiButton, 'click', () => { void connectMIDI(); });
+  listen(midiButton, 'click', connectMIDI);
+  removers.push(midi.onMessage(midiMessage), midi.subscribe(showMIDI));
   listen(record, 'click', () => { if (recording) finishRecording(); else startRecording(); });
   listen(discard, 'click', () => { take = null; showRecord(); });
   listen(write, 'click', () => { if (take) onWriteTake(take); });
@@ -207,7 +218,7 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
     enabled.disabled = true;
     recordState.textContent = 'Live input needs live audio: HTTPS or localhost, and a browser with AudioWorklet.';
   }
-  showOctave(); showRecord();
+  showOctave(); showRecord(); showMIDI(midi.state);
 
   return {
     setProject(next) {
@@ -236,6 +247,6 @@ export function createLiveInputUI(root, { transport, available, onWriteTake, onD
       previewing = { note, previous, timer: setTimeout(endPreview, 180) };
       return true;
     },
-    destroy() { if (recording) clearInterval(recording.timer); voice.panic(); removers.splice(0).forEach(remove => remove()); if (access) for (const input of access.inputs.values()) input.onmidimessage = null; },
+    destroy() { if (recording) clearInterval(recording.timer); voice.panic(); removers.splice(0).forEach(remove => remove()); },
   };
 }

@@ -80,9 +80,16 @@ The classic dedicated `live-worker.js` loads `/static/wasm_exec.js` and
 from `synth-worker.js` and the offline renderer. PCM is a transferred, JS-owned
 interleaved stereo `Float32Array`, never a view into mutable Go memory.
 
-The client serializes bridge requests, reading at most 2048 source frames per
+The client serializes bridge requests, reading at most 1024 source frames per
 request. It primes about **100ms** before starting playback and refills below
-55ms. `live-worklet.js` imposes an independent **120ms** PCM ceiling and a 32-slot
+75ms. A read must finish before the queue it started from drains, so the block
+size sets the margin: with 1024-frame (23ms) reads a refill starts with about
+65–75ms queued, so the engine only needs to run at about half real time during
+that read, checkpoint saves and garbage collection included. 2048-frame (46ms)
+reads that started below 55ms needed it to keep up with real time, and the
+release test underran occasionally on a loaded host whose scheduler had moved the
+worker to an efficiency core (about 2× real time there, with 10–25ms spikes at
+checkpoints). `live-worklet.js` imposes an independent **120ms** PCM ceiling and a 32-slot
 block ring; the producer also limits outstanding blocks to 24. Tiny loops can
 therefore never accumulate unbounded block metadata. The worklet performs stereo
 linear interpolation at `projectSampleRate / audioContextSampleRate`, preserving

@@ -8,10 +8,26 @@ import (
 	"sort"
 )
 
-// Port is an input's name and its unconnected value.
+// Port is an input's name, its unconnected value (the knob) and the range the
+// module clamps it to each sample. Min/Max let a caller (the engine's knob +
+// cable sum) clamp to the same range as the module.
 type Port struct {
-	Name    string
-	Default float64
+	Name     string
+	Default  float64
+	Min, Max float64
+	// Late: the module combines this input with others before clamping (an
+	// oscillator's freq is scaled by tune first), so a caller must not clamp
+	// it to [Min, Max] beforehand; the module still clamps the result.
+	Late bool
+}
+
+// PatchedKnobRange is the range of the knob of a patched input in score format
+// v2, where the knob is an offset added to the cable: ±(Max − Min), widened to
+// include [Min, Max] so every knob valid unpatched stays valid once patched.
+// The workbench mirrors it in rack-model.js knobBounds.
+func PatchedKnobRange(p Port) (lo, hi float64) {
+	span := p.Max - p.Min
+	return math.Min(-span, p.Min), math.Max(span, p.Max)
 }
 
 // Module processes one sample. The caller supplies buffers in the order exposed
@@ -34,10 +50,23 @@ func (p *ports) Outputs() []string { return p.outputs }
 const (
 	maxSignal       = 1e6
 	maxDelaySeconds = 2.0
+	maxTime         = 60.0 // envelope segment seconds
+	// MaxTune bounds an oscillator's tune input in semitones.
+	MaxTune = 48.0
 )
 
 // bound also neutralizes invalid graph signals before they can poison state.
+// It runs several times per module per sample, so the common case (strictly
+// inside the range, where the full clamp returns x unchanged, bit for bit) is
+// a small inlinable test; NaN fails it and takes the slow path.
 func bound(x, lo, hi float64) float64 {
+	if x > lo && x < hi {
+		return x
+	}
+	return boundSlow(x, lo, hi)
+}
+
+func boundSlow(x, lo, hi float64) float64 {
 	if math.IsNaN(x) || math.IsInf(x, 0) {
 		x = 0
 	}
@@ -51,6 +80,7 @@ type parameter struct {
 	value, lo, hi float64
 	integer       bool
 	input         bool
+	late          bool // see Port.Late
 }
 
 func input(name string, value, lo, hi float64) parameter {
@@ -98,23 +128,33 @@ func NewWithOptions(kind string, params map[string]float64, o Options) (Module, 
 	case "constant":
 		spec = []parameter{input("value", 0, -maxSignal, maxSignal)}
 	case "sine", "pulse", "triangle", "saw", "wavetable":
-		spec = []parameter{input("freq", 440, 0, .45*sr)}
+		// Keep in step with the osc* input indices in oscillator.go.
+		freq := input("freq", 440, 0, .45*sr)
+		freq.late = true // clamped after tune scales it
+		spec = []parameter{freq, input("tune", 0, -MaxTune, MaxTune)}
 		if kind == "pulse" {
 			spec = append(spec, input("duty", .5, .01, .99))
 		}
-		spec = append(spec, input("reset", 0, 0, 1))
 		if kind == "wavetable" {
-			spec = append(spec, fixed("bits", 4, 1, 16, true))
+			// An integer knob; a patched value is rounded at runtime.
+			bits := input("bits", 4, 1, 16)
+			bits.integer = true
+			spec = append(spec, bits)
 		}
+		spec = append(spec, input("reset", 0, 0, 1))
 	case "noise":
 		spec = []parameter{input("freq", math.Min(8000, sr), 0, sr), input("reset", 0, 0, 1), fixed("short", 0, 0, 1, true)}
 	case "adsr":
-		spec = []parameter{input("gate", 0, 0, 1), input("trigger", 0, 0, 1), fixed("attack", .01, 0, 60, false), fixed("decay", .1, 0, 60, false), fixed("sustain", .7, 0, 1, false), fixed("release", .2, 0, 60, false)}
+		spec = []parameter{input("gate", 0, 0, 1), input("trigger", 0, 0, 1), input("attack", .01, 0, maxTime), input("decay", .1, 0, maxTime), input("sustain", .7, 0, 1), input("release", .2, 0, maxTime)}
 	case "vca":
 		spec = []parameter{input("in", 0, -maxSignal, maxSignal), input("gain", 1, -16, 16)}
 	case "mixer":
+		// Signals a..d first, then their gains: in[i] × in[4+i].
 		for _, name := range []string{"a", "b", "c", "d"} {
-			spec = append(spec, input(name, 0, -maxSignal, maxSignal), fixed("gain_"+name, 1, -16, 16, false))
+			spec = append(spec, input(name, 0, -maxSignal, maxSignal))
+		}
+		for _, name := range []string{"a", "b", "c", "d"} {
+			spec = append(spec, input("gain_"+name, 1, -16, 16))
 		}
 	case "pan":
 		spec = []parameter{input("in", 0, -maxSignal, maxSignal), input("pan", 0, -1, 1)}
@@ -128,12 +168,12 @@ func NewWithOptions(kind string, params map[string]float64, o Options) (Module, 
 	case "bitcrush":
 		spec = []parameter{input("in", 0, -maxSignal, maxSignal), input("bits", 8, 1, 16), input("rate", math.Min(8000, sr), 0, sr)}
 	case "table":
-		spec = []parameter{input("freq", 440, 0, maxSignal), input("trigger", 0, 0, 1), fixed("step", .05, .001, 10, false), fixed("step_beats", 0, 0, 64, false), fixed("loop", 0, -1, MaxRows-1, true), fixed("length", 0, 0, MaxRows, true)}
+		spec = []parameter{input("freq", 440, 0, maxSignal), input("trigger", 0, 0, 1), input("step", .05, .001, 10), fixed("step_beats", 0, 0, 64, false), fixed("loop", 0, -1, MaxRows-1, true), fixed("length", 0, 0, MaxRows, true)}
 		outputs = []string{"freq", "ratio", "level"}
 	case "lfo":
 		spec = []parameter{input("rate", 1, 0, 1000), input("trigger", 0, 0, 1), input("depth", 1, -maxSignal, maxSignal), input("offset", 0, -maxSignal, maxSignal), fixed("shape", 0, 0, 6, true), fixed("sync_beats", 0, 0, 1024, false), fixed("mode", 0, 0, 2, true)}
 	case "ahd":
-		spec = []parameter{input("trigger", 0, 0, 1), fixed("attack", .005, 0, 60, false), fixed("hold", 0, 0, 60, false), fixed("decay", .2, 0, 60, false), fixed("curve", 0, 0, 1, true)}
+		spec = []parameter{input("trigger", 0, 0, 1), input("attack", .005, 0, maxTime), input("hold", 0, 0, maxTime), input("decay", .2, 0, maxTime), fixed("curve", 0, 0, 1, true)}
 	default:
 		return nil, fmt.Errorf("dsp: unknown module %q", kind)
 	}
@@ -165,21 +205,13 @@ func NewWithOptions(kind string, params map[string]float64, o Options) (Module, 
 		}
 		values[s.name] = v
 		if s.input {
-			p.inputs = append(p.inputs, Port{Name: s.name, Default: v})
+			p.inputs = append(p.inputs, Port{Name: s.name, Default: v, Min: s.lo, Max: s.hi, Late: s.late})
 		}
 	}
 
 	switch kind {
 	case "sine", "pulse", "triangle", "saw", "wavetable":
-		o := &oscillator{ports: p, kind: kind, sampleRate: sr}
-		if kind == "wavetable" {
-			levels := math.Exp2(values["bits"]) - 1
-			for i := range o.table {
-				x := 1 - 4*math.Abs(float64(i)/32-.5)
-				o.table[i] = 2*math.Round((x+1)*.5*levels)/levels - 1
-			}
-		}
-		return o, nil
+		return newOscillator(p, kind, sr, values), nil
 	case "noise":
 		width := uint(15)
 		if values["short"] == 1 {
@@ -201,9 +233,13 @@ func NewWithOptions(kind string, params map[string]float64, o Options) (Module, 
 	case "lfo":
 		return newLFO(p, values, sr, o.BPM, seed)
 	case "ahd":
-		return &ahd{ports: p, attack: max(1, frames(values["attack"], sr)), hold: frames(values["hold"], sr), decay: frames(values["decay"], sr), exponential: values["curve"] == 1}, nil
+		e := &ahd{ports: p, sampleRate: sr, exponential: values["curve"] == 1}
+		e.retime(values["attack"], values["hold"], values["decay"])
+		return e, nil
 	case "adsr":
-		return &envelope{ports: p, attack: frames(values["attack"], sr), decay: frames(values["decay"], sr), release: frames(values["release"], sr), sustain: values["sustain"]}, nil
+		e := &envelope{ports: p, sampleRate: sr}
+		e.retime(values["attack"], values["decay"], values["sustain"], values["release"])
+		return e, nil
 	case "lowpass":
 		return &lowpass{ports: p, sampleRate: sr}, nil
 	case "delay":
@@ -211,11 +247,7 @@ func NewWithOptions(kind string, params map[string]float64, o Options) (Module, 
 	case "bitcrush":
 		return &bitcrusher{ports: p, sampleRate: sr, first: true}, nil
 	default:
-		m := &utility{ports: p, kind: kind}
-		for i, name := range []string{"a", "b", "c", "d"} {
-			m.gains[i] = values["gain_"+name]
-		}
-		return m, nil
+		return &utility{ports: p, kind: kind}, nil
 	}
 }
 

@@ -85,6 +85,13 @@ h3 { font-size: 23px; line-height: 1.2; margin: 7px 0; }
 .live-input .live-input-note { min-width: 64px; color: var(--accent); }
 .live-input .spacer { flex: 1; }
 .live-input button.recording { border-color: var(--orange); color: var(--orange); }
+.live-input-midi { font-size: 12px; color: var(--muted); }
+.live-input-midi [data-tone=ok] { color: var(--blue); }
+.live-input-midi [data-tone=warn] { color: var(--orange); }
+.live-input-midi [data-tone=error] { color: #ffad9e; }
+.live-input-devices { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
+.live-input-devices[hidden] { display: none; }
+.live-input-devices .is-disconnected { opacity: .55; }
 #record-state { font-size: 11px; color: var(--muted); }
 .live-input-help { margin: 0; font-size: 11px; }
 .wave { touch-action: none; cursor: crosshair; }
@@ -154,3 +161,10 @@ footer a:hover, footer a:focus-visible { color: var(--ink); }
   .tree-type { display: none; }
   .status, footer { padding-left: 14px; padding-right: 14px; }
 }
+/* Automation recording bar (automation-record-ui.js), above the rack. */
+.automation-record { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 20px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.automation-record select, .automation-record button { padding: 4px 8px; font-size: 12px; }
+.automation-record-title { color: var(--ink); font-weight: 600; }
+.automation-record-target { max-width: min(100%, 360px); }
+.automation-record-arm.is-armed { border-color: var(--orange); color: var(--orange); }
+.automation-record.is-armed .automation-record-state { color: var(--orange); }

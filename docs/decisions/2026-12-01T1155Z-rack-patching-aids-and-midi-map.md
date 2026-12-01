@@ -63,3 +63,8 @@ existing cables; it could not add modules or cables.
   (endless encoder) CC mode. Output gain is not mappable.
 - Removing a module leaves scope probes and MIDI mappings to it dangling, as
   designed for probes.
+- Amended 2026-12-01 (score v2): a patched input's knob is an offset added
+  to the cable, so learning it maps the CC over ±(max − min) around 0 (an
+  absent knob is 0), and CC values clamp to those knob bounds
+  (`defaultMappingRange(..., patched)`, `ccToValue(..., patched)`; see
+  [live-input.md](../live-input.md#midi-cc-mapping)).

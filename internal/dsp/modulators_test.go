@@ -340,7 +340,8 @@ func TestModulatorsCloneMidRunAndRampLive(t *testing.T) {
 			}
 		}
 	}
-	// Live edits: table rows switch, the current row keeps its start, AHD times ramp.
+	// Live edits: table rows switch, the current row keeps its start; the
+	// step and AHD times are inputs and follow them on the next tick.
 	m, in, out := setupWith(t, "table", map[string]float64{"step": .001}, Options{SampleRate: 8000, Rows: arpRows})
 	target, _ := NewWithOptions("table", map[string]float64{"step": .002, "length": 1}, Options{SampleRate: 8000, Rows: []Row{{5, .5}, {0, 1}}})
 	in[1] = 1
@@ -348,6 +349,7 @@ func TestModulatorsCloneMidRunAndRampLive(t *testing.T) {
 		m.Tick(in, out)
 	}
 	RampParameters(m, CaptureParameters(m), CaptureParameters(target), 1)
+	in[2] = .002
 	m.Tick(in, out)
 	if tb := m.(*table); tb.row != 0 || tb.step != 16 || out[2] != .5 {
 		t.Fatalf("table live edit: row %d step %g level %g", tb.row, tb.step, out[2])
@@ -355,7 +357,8 @@ func TestModulatorsCloneMidRunAndRampLive(t *testing.T) {
 	e, _ := New("ahd", nil, 8000, 0)
 	next, _ := New("ahd", map[string]float64{"attack": 0, "hold": .5, "decay": 1, "curve": 1}, 8000, 0)
 	RampParameters(e, CaptureParameters(e), CaptureParameters(next), .5)
-	if a := e.(*ahd); a.attack != 21 || a.hold != 2000 || a.decay != 4800 || !a.exponential {
+	e.Tick([]float64{0, .0025, .25, .6}, out[:1])
+	if a := e.(*ahd); a.attack != 20 || a.hold != 2000 || a.decay != 4800 || !a.exponential {
 		t.Fatalf("ahd ramp: %+v", *a)
 	}
 }
@@ -365,4 +368,63 @@ func rowsFor(kind string) []Row {
 		return arpRows
 	}
 	return nil
+}
+
+// Regression: a step CV that shrinks mid-row below the time the row has
+// already run ends that row once, then steps at the new rate (it used to
+// advance one row per sample until the stale due caught up).
+func TestTableStepShrinkMidRowEndsTheRowOnce(t *testing.T) {
+	m, err := NewWithOptions("table", map[string]float64{"step": 1}, Options{SampleRate: 8000, Rows: []Row{{Level: 0}, {Level: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, out := []float64{440, 1, 1}, make([]float64, 3)
+	m.Tick(in, out)
+	in[1] = 0
+	for i := 0; i < 7200; i++ { // 0.9 s into a 1 s row
+		m.Tick(in, out)
+	}
+	in[2] = .00125 // 10-sample rows
+	changes, last := 0, out[2]
+	for i := 0; i < 200; i++ {
+		m.Tick(in, out)
+		if out[2] != last {
+			changes++
+		}
+		last = out[2]
+	}
+	if changes < 19 || changes > 21 {
+		t.Fatalf("%d row changes in 200 samples, want 20", changes)
+	}
+	// The same through a live step_beats ramp.
+	s, _ := NewWithOptions("table", map[string]float64{"step_beats": 2}, Options{SampleRate: 8000, BPM: 120, Rows: []Row{{Level: 0}, {Level: 1}}})
+	target, _ := NewWithOptions("table", map[string]float64{"step_beats": .01}, Options{SampleRate: 8000, BPM: 120, Rows: []Row{{Level: 0}, {Level: 1}}})
+	in = []float64{440, 1, .05}
+	s.Tick(in, out)
+	in[1] = 0
+	for i := 0; i < 7000; i++ {
+		s.Tick(in, out)
+	}
+	RampParameters(s, CaptureParameters(s), CaptureParameters(target), 1)
+	changes, last = 0, out[2]
+	for i := 0; i < 400; i++ {
+		s.Tick(in, out)
+		if out[2] != last {
+			changes++
+		}
+		last = out[2]
+	}
+	if changes < 9 || changes > 11 { // 40-sample rows
+		t.Fatalf("live ramp: %d row changes in 400 samples, want 10", changes)
+	}
+}
+
+// PatchedKnobRange covers ±(max − min) and the input's own range.
+func TestPatchedKnobRange(t *testing.T) {
+	for _, c := range []struct{ min, max, lo, hi float64 }{{.01, .99, -.98, .99}, {1, 3600, -3599, 3600}, {1, 16, -15, 16}, {-1, 1, -2, 2}, {.001, 10, -9.999, 10}} {
+		lo, hi := PatchedKnobRange(Port{Min: c.min, Max: c.max})
+		if math.Abs(lo-c.lo) > 1e-12 || hi != c.hi {
+			t.Errorf("[%g, %g]: got [%g, %g]", c.min, c.max, lo, hi)
+		}
+	}
 }

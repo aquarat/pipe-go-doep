@@ -89,7 +89,7 @@ func TestMetadataInvalidJSON(t *testing.T) {
 		"duplicate root":    `"_ui":{"tree_expanded":["",""]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			input := strings.Replace(string(b), `"version":1`, `"version":1,`+metadata, 1)
+			input := strings.Replace(string(b), `"version":2`, `"version":2,`+metadata, 1)
 			if _, err := Parse(strings.NewReader(input)); err == nil {
 				t.Fatal("expected metadata rejection")
 			}
@@ -150,7 +150,7 @@ func TestScopeMetadataRoundTrip(t *testing.T) {
 	}
 	const contract = `"_ui":{"tree_expanded":["/nodes"],"scope":{"mode":"yt","inputs":{"y1":{"node":"lead","port":"out","direction":"output"},"x":{"bus":"left"}}}}`
 	b, _ := json.Marshal(fixture())
-	d, err := Parse(strings.NewReader(strings.Replace(string(b), `"version":1`, `"version":1,`+contract, 1)))
+	d, err := Parse(strings.NewReader(strings.Replace(string(b), `"version":2`, `"version":2,`+contract, 1)))
 	if err != nil {
 		t.Fatalf("contract example rejected: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestScopeMetadataInvalidJSON(t *testing.T) {
 		"port type":         `{"inputs":{"y1":{"node":"osc","port":7,"direction":"output"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			input := strings.Replace(string(b), `"version":1`, `"version":1,"_ui":{"scope":`+scope+`}`, 1)
+			input := strings.Replace(string(b), `"version":2`, `"version":2,"_ui":{"scope":`+scope+`}`, 1)
 			if _, err := Parse(strings.NewReader(input)); err == nil {
 				t.Fatal("expected scope rejection")
 			}

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import {
   portSignal, cableSignal, connectionTrim, trimText, setConnectionTrim, addConnection, removeConnection, addModule,
   proposeAutoRoutes, removeModule, macroNodes, macroRange, macroTrim, addMacro, addMacroTarget, freeInputs, addableTypes,
-  midiMappings, matchMappings, learnMapping, removeMapping, updateMapping, ccToValue, defaultMappingRange, parameterSpec,
+  midiMappings, matchMappings, learnMapping, removeMapping, updateMapping, ccToValue, defaultMappingRange, parameterSpec, reconnectProject, materializeDefaults, editParameter,
 } from './rack-model.js';
 
 const freeze = value => { if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); } return value; };
@@ -75,7 +75,41 @@ test('cables can be added and removed with route validation', () => {
   assert.throws(() => addConnection(project, 'mix.out', 'env.gate'), /cycle/);
   assert.throws(() => addConnection(project, 'env.nope', 'mix.b'), /Unknown output/);
   assert.equal(removeConnection(project, 1).connections.length, 3);
-  assert.deepEqual(freeInputs(project).slice(0, 4), ['mix.b', 'mix.c', 'mix.d', 'osc.reset']);
+  assert.deepEqual(freeInputs(project).slice(0, 4), ['mix.b', 'mix.c', 'mix.d', 'mix.gain_a']);
+});
+
+test('the knob is rebased on every patch change (v2): a default cleared when patched, kept in range or dropped when unpatched', () => {
+  const project = { version: 2, sample_rate: 48000, nodes: [
+    { id: 'lfo', type: 'lfo', params: { rate: 2 } },
+    { id: 'lp', type: 'lowpass', params: { in: 0, cutoff: 2000 } },
+    { id: 'osc', type: 'pulse', params: { freq: 440, tune: 3, duty: 0.99 } },
+    { id: 'crush', type: 'bitcrush', params: { bits: 16 } },
+  ], connections: [], output: { left: 'lp.out', right: 'lp.out', gain: 0.5 } };
+  // A knob at its default is cleared: the cable alone sets the value.
+  const centred = addConnection(project, 'lfo.out', 'lp.cutoff', { scale: 500, offset: 1000 });
+  assert.deepEqual(centred.nodes[1].params, { in: 0 });
+  // A moved knob stays and sums; knobs at the top of their range stay valid patched
+  // (Go and knobBounds allow [min(−span, lo), max(span, hi)]) and can still be edited.
+  assert.deepEqual(addConnection(project, 'lfo.out', 'osc.tune').nodes[2].params, { freq: 440, tune: 3, duty: 0.99 });
+  const duty = addConnection(project, 'lfo.out', 'osc.duty'), bits = addConnection(project, 'lfo.out', 'crush.bits');
+  assert.equal(duty.nodes[2].params.duty, 0.99); assert.equal(bits.nodes[3].params.bits, 16);
+  assert.equal(editParameter(bits, { nodeIndex: 3, name: 'bits', value: 16 }).nodes[3].params.bits, 16);
+  assert.equal(editParameter(duty, { nodeIndex: 2, name: 'duty', value: -0.98 }).nodes[2].params.duty, -0.98);
+  assert.throws(() => editParameter(duty, { nodeIndex: 2, name: 'duty', value: -0.99 }), /must be finite/);
+  // Moving a cable's destination: the new input applies the rule, the old one keeps an in-range knob.
+  const offset = editParameter(centred, { nodeIndex: 1, name: 'cutoff', value: 300 });
+  const moved = reconnectProject(offset, { connectionIndex: 0, end: 'to', ref: 'osc.freq' });
+  assert.deepEqual(moved.nodes[2].params, { tune: 3, duty: 0.99 });
+  assert.equal(moved.nodes[1].params.cutoff, 300, 'an in-range knob becomes the value');
+  // A negative offset cannot be an unpatched value: removing the cable or its module drops it.
+  const negative = editParameter(centred, { nodeIndex: 1, name: 'cutoff', value: -500 });
+  assert.equal(Object.hasOwn(removeConnection(negative, 0).nodes[1].params, 'cutoff'), false);
+  assert.equal(Object.hasOwn(removeModule(negative, 0).project.nodes[0].params, 'cutoff'), false);
+  assert.equal(project.nodes[1].params.cutoff, 2000, 'the original is untouched');
+  // Materialisation leaves patched inputs without a knob.
+  const loaded = structuredClone(centred); materializeDefaults(loaded);
+  assert.equal(Object.hasOwn(loaded.nodes[1].params, 'cutoff'), false);
+  assert.equal(loaded.nodes[0].params.depth, 1);
 });
 
 test('auto-routing proposes predictable, non-destructive default cables', () => {
@@ -84,7 +118,10 @@ test('auto-routing proposes predictable, non-destructive default cables', () => 
   // A new oscillator: the first sequence's pitch, output into the first free mixer input.
   let r = addModule(project, 'pulse');
   assert.equal(r.id, 'pulse_1');
-  assert.deepEqual(r.project.nodes.at(-1), { id: 'pulse_1', type: 'pulse', params: { freq: 440, duty: 0.5, reset: 0 } });
+  // base() has no version (v1 rules): the materialised freq knob stays. In a v2
+  // project it is centred, so the sequence's pitch alone sets freq.
+  assert.deepEqual(r.project.nodes.at(-1), { id: 'pulse_1', type: 'pulse', params: { freq: 440, tune: 0, duty: 0.5, reset: 0 } });
+  assert.deepEqual(addModule({ ...project, version: 2 }, 'pulse').project.nodes.at(-1).params, { tune: 0, duty: 0.5, reset: 0 });
   assert.deepEqual(r.routes, [{ from: 'seq.freq', to: 'pulse_1.freq' }, { from: 'pulse_1.out', to: 'mix.b' }]);
   assert.deepEqual(r.project.connections.slice(0, 4), project.connections, 'existing cables are untouched');
   // The focused track picks the sequence.

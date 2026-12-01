@@ -5,6 +5,7 @@
 - [Visual component interfaces](workbench-components.md)
 - [Score visualisation](score-visualisation.md)
 - [Rack visualisation](rack-visualisation.md)
+- [Automation editor, knob + cable dials and Automate this knob](automation-editor.md)
 - [Oscilloscope](scope.md) and its [integration contract](scope-contract.md)
 - [Detachable pane windows](pane-windows.md)
 - [Rack module windows](module-windows.md) and their [integration contract](module-windows-contract.md)

@@ -5,9 +5,10 @@ import { MODULES, parameterSpec, materializeDefaults, editParameter, reconnectPr
 // Independent constructor contract fixtures from docs/modules.md and dsp.New.
 // Each tuple is [default, min, max, integer?] at 8000 Hz.
 const signal = [0, -1000000, 1000000], gate = [0, 0, 1];
-const oscillator = { freq: [440, 0, 3600], reset: gate };
+const oscillator = { freq: [440, 0, 3600], tune: [0, -48, 48], reset: gate };
 const constructors = {
   sequence: {},
+  automation: {}, // engine-built like sequence: lanes, no params (internal/engine/automation.go)
   constant: { value: signal },
   sine: oscillator, triangle: oscillator, saw: oscillator,
   pulse: { ...oscillator, duty: [0.5, 0.01, 0.99] },
@@ -95,7 +96,7 @@ test('materialization preserves zero, explicit invalid values, unknown nodes and
   materializeDefaults(project);
   assert.deepEqual(project.nodes[0].params, { gain_a: 0, gain_b: -2, custom: 8, a: 0, b: 0, c: 0, d: 0, gain_c: 1, gain_d: 1 });
   assert.deepEqual(project.nodes[1].params, { attack: 0, sustain: 0, release: null, gate: 0, trigger: 0, decay: 0.1 });
-  assert.deepEqual(project.nodes[2].params, { freq: 'invalid', reset: 0 });
+  assert.deepEqual(project.nodes[2].params, { freq: 'invalid', reset: 0, tune: 0 });
   assert.equal(project.nodes[3], unknown);
   assert.deepEqual(unknown, { type: 'future', params: { frequency: 12 }, arbitrary: [1, 2] });
   assert.deepEqual(project.nodes[4].params, { in: 0, gain: 1 });
@@ -181,7 +182,7 @@ test('actual port directions, strict references and ambiguous IDs are validated'
     assert.throws(() => reconnectProject(project, { connectionIndex: 0, end: 'from', ref }), undefined, String(ref));
     assert.throws(() => reconnectProject(project, { outputChannel: 'left', end: 'from', ref }), undefined, String(ref));
   }
-  for (const ref of ['amp.out', 'mix.gain_a', 'seq.freq', 'pan.left', 'pan.right']) {
+  for (const ref of ['amp.out', 'mix.gain_e', 'seq.freq', 'pan.left', 'pan.right']) {
     assert.throws(() => reconnectProject(project, { connectionIndex: 0, end: 'to', ref }), /input/);
   }
   for (const connectionIndex of [undefined, -1, 4, '0', 0.5, NaN]) assert.throws(() => reconnectProject(project, { connectionIndex, end: 'from', ref: 'other.out' }));

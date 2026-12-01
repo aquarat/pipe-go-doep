@@ -86,41 +86,34 @@ func StateBytes(m Module) int64 {
 	return int64(n) + 256
 }
 
-// Parameters is a small value snapshot of fixed controls, without DSP history.
-// Input-port controls are ramped by the graph scheduler. Discrete controls switch
-// immediately; continuous fixed controls interpolate without resetting state.
+// Parameters is a small value snapshot of static controls, without DSP history.
+// Input-port controls (including every continuous control: envelope times,
+// mixer gains, table step, wavetable bits) are ramped by the graph scheduler
+// like any other input. Discrete controls switch immediately; a tempo-synced
+// table step interpolates without resetting state.
 type Parameters struct {
-	attack, decay, release int
-	sustain                float64
-	gains                  [4]float64
-	table                  [32]float64
-	width                  uint
-	initial                uint16
+	width   uint
+	initial uint16
 	// table, lfo and ahd. Row data, loop points, shapes and modes are discrete.
-	rows               [MaxRows]Row
-	ratio              [MaxRows]float64
-	length, loop, hold int
-	step, period       float64
-	shape, mode        int
-	exponential        bool
+	rows         [MaxRows]Row
+	ratio        [MaxRows]float64
+	length, loop int
+	step, period float64
+	synced       bool
+	shape, mode  int
+	exponential  bool
 }
 
 func CaptureParameters(m Module) Parameters {
 	switch m := m.(type) {
-	case *envelope:
-		return Parameters{attack: m.attack, decay: m.decay, release: m.release, sustain: m.sustain}
-	case *utility:
-		return Parameters{gains: m.gains}
-	case *oscillator:
-		return Parameters{table: m.table}
 	case *noise:
 		return Parameters{width: m.width, initial: m.initial}
 	case *table:
-		return Parameters{rows: m.rows, ratio: m.ratio, length: m.length, loop: m.loop, step: m.step}
+		return Parameters{rows: m.rows, ratio: m.ratio, length: m.length, loop: m.loop, step: m.step, synced: m.synced}
 	case *lfo:
 		return Parameters{shape: m.shape, mode: m.mode, period: m.period}
 	case *ahd:
-		return Parameters{attack: m.attack, hold: m.hold, decay: m.decay, exponential: m.exponential}
+		return Parameters{exponential: m.exponential}
 	default:
 		return Parameters{}
 	}
@@ -132,25 +125,6 @@ func CaptureParameters(m Module) Parameters {
 func RampParameters(m Module, from, to Parameters, fraction float64) {
 	lerp := func(a, b float64) float64 { return a + (b-a)*fraction }
 	switch m := m.(type) {
-	case *envelope:
-		m.attack = int(math.Round(lerp(float64(from.attack), float64(to.attack))))
-		m.decay = int(math.Round(lerp(float64(from.decay), float64(to.decay))))
-		m.release = int(math.Round(lerp(float64(from.release), float64(to.release))))
-		previous := m.sustain
-		m.sustain = lerp(from.sustain, to.sustain)
-		if previous != m.sustain {
-			if m.stage == sustain {
-				m.level = m.sustain
-			} else if m.stage == decay && m.remaining > 0 {
-				m.increment = (m.sustain - m.level) / float64(m.remaining)
-			}
-		}
-	case *utility:
-		for i := range m.gains {
-			m.gains[i] = lerp(from.gains[i], to.gains[i])
-		}
-	case *oscillator:
-		m.table = to.table
 	case *noise:
 		if m.width != to.width {
 			m.width, m.initial = to.width, to.initial
@@ -160,10 +134,18 @@ func RampParameters(m Module, from, to Parameters, fraction float64) {
 			}
 		}
 	case *table:
-		// The current row keeps its start; only its remaining time stretches.
-		step := lerp(from.step, to.step)
-		m.due += step - m.step
-		m.step = step
+		if to.synced {
+			// The current row keeps its start; only its remaining time stretches.
+			step := lerp(from.step, to.step)
+			m.due += step - m.step
+			m.step = step
+			if m.running && m.due < float64(m.count) {
+				m.due = float64(m.count) // the current row ends now
+			}
+		} else if m.synced {
+			m.rawStep = math.NaN() // the step input takes over on the next tick
+		}
+		m.synced = to.synced
 		m.rows, m.ratio, m.length, m.loop = to.rows, to.ratio, to.length, to.loop
 		if m.row >= m.length {
 			m.row = m.length - 1
@@ -174,9 +156,6 @@ func RampParameters(m Module, from, to Parameters, fraction float64) {
 		}
 		m.shape, m.mode, m.period = to.shape, to.mode, to.period
 	case *ahd:
-		m.attack = max(1, int(math.Round(lerp(float64(from.attack), float64(to.attack)))))
-		m.hold = int(math.Round(lerp(float64(from.hold), float64(to.hold))))
-		m.decay = int(math.Round(lerp(float64(from.decay), float64(to.decay))))
 		m.exponential = to.exponential
 	}
 }

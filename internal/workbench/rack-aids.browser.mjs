@@ -10,7 +10,8 @@ const modulePath = process.env.PLAYWRIGHT_MODULE;
 const { chromium } = await import(modulePath ? pathToFileURL(modulePath).href : 'playwright');
 const url = process.env.WORKBENCH_URL || 'http://127.0.0.1:8797';
 
-// A fake Web MIDI controller (as in live-input.browser.mjs).
+// A fake Web MIDI controller (as in live-input.browser.mjs; midi-access.browser.mjs
+// has one with permission states and hot-plug).
 function instrument() {
   const input = { id: 'fake', name: 'Test Knobs', state: 'connected', onmidimessage: null };
   window.midiSend = bytes => input.onmidimessage?.({ data: new Uint8Array(bytes), timeStamp: performance.now() });
@@ -81,9 +82,10 @@ test('rack trims, auto-routing, macros and MIDI CC learn edit the project', { ti
     for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
     await page.waitForFunction(() => JSON.parse(document.querySelector('#editor').value).nodes.find(n => n.id === 'macro_1').params.value > 0.5);
 
-    // MIDI learn on the macro, then CCs move it.
+    // MIDI learn on the macro, then CCs move it. Connecting leaves Play live off.
     await page.click('#input-midi');
     await page.waitForFunction(() => document.querySelector('#input-midi').textContent === 'MIDI: Test Knobs');
+    assert.equal(await page.isChecked('#input-enabled'), false);
     await rack.locator('.rack-learn').click();
     assert.equal(await rack.locator('.rack-learn').getAttribute('aria-pressed'), 'true');
     await rack.locator('.rack-macro-name', { hasText: 'macro_1' }).click();
@@ -177,9 +179,9 @@ test('keyboard focus survives rack rebuilds; MIDI learn never maps across projec
     await page.waitForFunction(() => document.activeElement?.dataset?.focusKey === 'trim:scale');
 
     // MIDI learn armed in one project is cancelled by opening another.
-    await page.click('#input-midi');
-    await page.waitForFunction(() => document.querySelector('#input-midi').textContent === 'MIDI: Test Knobs');
+    // (MIDI learn connects by itself: no Connect MIDI first.)
     await rack.locator('.rack-learn').click();
+    await page.waitForFunction(() => document.querySelector('#input-midi').textContent === 'MIDI: Test Knobs');
     await rack.locator('.rack-module').filter({ hasText: 'melody_env' }).locator('.rack-param[data-parameter="gain"]').first().click();
     await page.waitForFunction(() => /map melody_env\.gain/.test(document.querySelector('.rack-learn-hint').textContent));
     await page.selectOption('#examples', 'neon-dojo.json'); await page.click('#load');

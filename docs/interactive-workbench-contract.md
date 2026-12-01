@@ -37,6 +37,14 @@ Patching aids (2026-12-01):
   the same `transport.previewProject(editParameter(...))` path as a dial drag
   and commits through `editParameter` when the CCs go idle.
 
+Automation and knob + cable (2026-12-01, [automation-editor.md](automation-editor.md)):
+
+- `onShowAutomation({node, lane})`: show that automation module's lanes (the
+  coordinator opens the score pane and calls the lane editor's `select`).
+- `onLiveTargets([{nodeIndex, node, port}])`: the patched dials on screen; the
+  coordinator answers with `rack.showLive([{nodeIndex, name, value | null}])`.
+- "Automate this knob" is a structural edit through `onEditProject`.
+
 ## Pure edit/model module
 
 New `rack-model.js` exports:

@@ -37,13 +37,21 @@ wall-clock time, clamped to its duration, before swapping it in atomically.
 
 When node identity/type/order, cables/output routing, tracks, timing, seed and
 sample rate match, parameter updates retain the running modules and their state.
-Unconnected input controls, output gain, mixer gains and ADSR controls ramp over
-**8 ms**. A newer update starts its ramp at the current interpolated values.
-Wavetable resolution and noise register width are discrete; changing them retains
-phase/register history (with width masking). ADSR duration changes apply to future
-stage transitions; a running stage keeps its remaining duration, and sustain
-changes smoothly retarget decay/sustain without retriggering the envelope.
-Cabled inputs remain driven by their source modules.
+Unconnected input controls (since score v2 these include mixer gains, envelope
+times and sustain, table `step`, wavetable `bits` and `tune`), the knob part of
+patched inputs and output gain ramp over **8 ms**. A newer update starts its ramp
+at the current interpolated values. Noise register width is discrete; changing it
+retains register history (with width masking). A wavetable keeps its phase when
+`bits` crosses an integer. Envelope time changes reach a running stage, which
+keeps the fraction done and runs the rest at the new rate; sustain changes
+smoothly retarget decay/sustain without retriggering the envelope. Patched inputs
+remain driven by their source modules plus their knob.
+
+Automation nodes count as parameter edits when only their points, ranges or
+curves change (the lane ids, which are output ports, stay the same and in
+order): the lanes switch to the new curves at the current position without a
+ramp, re-finding their segment cursors by binary search; every other module
+keeps its state. Adding, removing, renaming or reordering lanes is structural.
 
 Parameter updates invalidate all old checkpoints. Live history after an edit is
 not canonical history of the latest project, so it is not checkpointed. The next
@@ -70,6 +78,14 @@ allocation. `ProbeData()` returns the last read's values interleaved per frame
 - Input probes read the value the module consumed: the cabled signal, or the
   base/default value including live 8 ms ramps.
 - Bus probes read the output after master gain and before the `[-1, 1]` clamp.
+
+The knob of a patched input (score format v2: the node's param for that input,
+summed with the cable) is a parameter too, including adding or deleting it
+(deleting centres it at 0): the patch and its state stay and the knob part
+ramps over the same 8 ms as an unpatched knob. Envelope times, mixer gains,
+table `step`, wavetable `bits` and oscillator `tune` are inputs since v2, so
+their edits ramp the same way; an envelope segment already running follows the
+mid-segment rule in `modules.md`.
 
 Cable trims (`scale`/`offset` on a connection) are parameters, not structure:
 an `Update` that changes only trims keeps the patch and its state and applies
@@ -167,6 +183,11 @@ the seek landed in. Offline rendering never sees voices; it takes
   before the score end the sequences hold: gates close, no later note starts,
   and the last note's pitch effects (vibrato, arpeggio, slide) run on through its
   release as they would in the song.
+- Automation lanes follow the sequences: each pass rewinds them to the range
+  start (binary search), so every pass of a lane is identical, and the tail
+  after a range that ends early holds each lane at the value of the last
+  rendered sample (a point exactly on the end beat belongs to the next section).
+  A range to the score end plays the lanes on through the tail as in the song.
 
 Output length is `repeats × range + tail` frames, using the same rounding as a
 whole-score render, which the zero options reproduce byte for byte. Equal options
@@ -210,6 +231,9 @@ pattern, its order from an entry, or nothing) switched by quantised cues.
   cut and the new pass's first onset coincide. Pattern clips must be at least
   `MinLoopFrames` (64) long.
 - Performer state is plain values, and `Patch.clone` copies it.
+- Automation nodes follow the global clock in live mode (they have no clips):
+  their position is the stream sample, so past the song end they hold their
+  last values, and a structural update re-seeks them to the live position.
 
 The bridge's `read` payload takes `"perform": bool` (applied before the block)
 and `"cues": [...]` (applied after `perform`; 409 without live mode). Voices,
@@ -222,6 +246,12 @@ read changes nothing. Results include `"performing"` and, while performing,
 - `go test ./...`
 - `GOOS=js GOARCH=wasm go build ./cmd/pipe-go-doep-wasm`
 - `GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cmd/pipe-go-doep-wasm`
+
+Automation nodes (`internal/engine/automation.go`) are scheduled like
+sequences: their position is the stream sample, so they are part of the
+checkpointed state (segment cursors and position; compiled lanes are immutable
+and shared by clones), seeks replay them exactly, and free reads (monitor mode,
+`ReadFree`) hold their outputs at the playhead.
 
 Tests cover exact block/sample scheduler parity and WAV quantization, stereo
 effects/noise/sequence/envelope state, repeated forward/backward seeks across

@@ -52,20 +52,22 @@ func TestCloneEveryModuleExactAndIndependent(t *testing.T) {
 	}
 }
 
-func TestFixedControlsRampWithoutStateReset(t *testing.T) {
+// Continuous controls are inputs now: a live ramp moves them like any knob,
+// and the module follows without restarting.
+func TestContinuousControlsRampWithoutStateReset(t *testing.T) {
 	m, _ := New("adsr", map[string]float64{"attack": 0, "decay": 0, "sustain": .2}, 8000, 1)
-	target, _ := New("adsr", map[string]float64{"attack": .2, "decay": .3, "sustain": .8, "release": .4}, 8000, 1)
 	out := make([]float64, 1)
-	m.Tick([]float64{1, 0}, out)
+	in := []float64{1, 0, 0, 0, .2, .2}
+	m.Tick(in, out)
 	e := m.(*envelope)
-	from, to := CaptureParameters(m), CaptureParameters(target)
 	for i := 1; i <= 64; i++ {
-		RampParameters(m, from, to, float64(i)/64)
-		m.Tick([]float64{1, 0}, out)
+		f := float64(i) / 64
+		in[2], in[3], in[4], in[5] = .2*f, .3*f, .2+.6*f, .2+.2*f
+		m.Tick(in, out)
 		if e.stage != sustain || !e.wasGate {
 			t.Fatal("envelope restarted")
 		}
-		want := .2 + .6*float64(i)/64
+		want := .2 + .6*f
 		if out[0]-want > 1e-12 || want-out[0] > 1e-12 {
 			t.Fatal("sustain did not ramp")
 		}
@@ -74,10 +76,8 @@ func TestFixedControlsRampWithoutStateReset(t *testing.T) {
 		t.Fatal("ADSR times not updated")
 	}
 	mix, _ := New("mixer", nil, 8000, 1)
-	next, _ := New("mixer", map[string]float64{"gain_a": .25}, 8000, 1)
-	RampParameters(mix, CaptureParameters(mix), CaptureParameters(next), .5)
-	mix.Tick([]float64{1, 0, 0, 0}, out)
+	mix.Tick([]float64{1, 0, 0, 0, .625, 1, 1, 1}, out)
 	if out[0] != .625 {
-		t.Fatal("mixer fixed gain did not interpolate")
+		t.Fatal("mixer gain input ignored")
 	}
 }

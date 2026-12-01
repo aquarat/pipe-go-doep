@@ -1,5 +1,7 @@
 import { createScoreView } from './score-view.js';
 import { createScoreEditor } from './score-editor.js';
+import { createAutomationEditor } from './automation-editor.js';
+import { planMeters, localInputValue, createMeterBuffer } from './cv-model.js';
 import { createHistory } from './history.js';
 import { createRackView } from './rack-view.js';
 import { createJSONTree } from './json-tree.js';
@@ -15,10 +17,12 @@ import { zipStored } from './zip-store.js';
 import { createLiveInputUI } from './live-input-ui.js';
 import { applyTake } from './live-input.js';
 import { createMidiMapper, learnMapping } from './midi-map.js';
+import { createMidiAccess, describeMidi } from './midi-access.js';
+import { createAutomationRecordUI } from './automation-record-ui.js';
 import { orderLabel } from './score-model.js';
 import { createScopeView } from './scope-view.js';
 import { createClipLauncher } from './clip-launcher.js';
-import { probeList, probeLabels, scopeState, setProbe, setScopeMode } from './scope-model.js';
+import { probeList, probeLabels, scopeState, setProbe, setScopeMode, SCOPE_CHANNELS } from './scope-model.js';
 import { materializeDefaults, editParameter, reconnectProject } from './rack-model.js';
 import {
   prepareProject, atPointer, setPointer, soundSignature, readProjectState, storeProjectState,
@@ -37,6 +41,7 @@ let currentSignature = '';
 let wavURL = null, wavePeaks = null, rendered = null, busy = false, requestSerial = 0;
 let loadSerial = 0;
 let revision = 0, paneWindows = null, transport = null, liveInput = null, clipLauncher = null;
+let autoRecord = null, performing = false; // automation recording; live cue mode on
 // Pop-out layout of the open project; pendingWindows are saved windows the
 // browser has not yet allowed us to reopen.
 let layout = normalizeLayout(), pendingWindows = [], layoutSuspended = false, layoutTimer;
@@ -125,6 +130,7 @@ function reveal(path) {
 const scoreView = createScoreView($('score-view'), {
   onStateChange: patch => {
     persistView('score', patch);
+    if ('zoom' in patch || 'scrollBeat' in patch) automationEditor.setAxis(browserState.score);
     // The pattern editor follows the occurrence/step picked in the view.
     if ('occurrenceIndex' in patch || patch.selectedStep >= 0) {
       const view = browserState.score || {};
@@ -135,6 +141,27 @@ const scoreView = createScoreView($('score-view'), {
   onSeek: seconds => transport?.seek(seconds),
   onScrub: (seconds, gesture) => transport?.scrub(seconds, gesture),
 });
+// Automation lanes under the score, on its beat axis. Edits are project
+// functions through the same validated queue as the pattern editor.
+const automationEditor = createAutomationEditor($('automation-editor'), {
+  onEdit: (change, note) => commitScoreEdit(change, note),
+  onPreview(change) {
+    if (!project || sourceDirty) return;
+    try { previewProject(change(project)); } catch { /* The commit reports problems. */ }
+  },
+  onCancelPreview: () => restorePreview(),
+  onStateChange: patch => persistView('automation', patch),
+  onStatus: (message, kind) => status(message, kind),
+  // ● Rec on a lane: the one recorder (automation-record-ui.js) arms it from
+  // the control it is cabled to (or the next MIDI CC moved); onArmChange
+  // below shows the armed lane everywhere.
+  onArmLane({ node, lane, armed }) { armLane({ node, lane, armed }); },
+});
+// Arm or disarm a lane in the shared recorder (lane editor, rack dial menu, MIDI map row).
+function armLane({ node, lane, source, armed }) {
+  if (armed) autoRecord?.armLane(node, lane, source);
+  else if (autoRecord?.armed?.node === node && autoRecord.armed.lane === lane) autoRecord.disarm();
+}
 const scoreEditor = createScoreEditor($('score-editor'), {
   onEdit: commitScoreEdit, onStateChange: patch => persistView('editor', patch),
   onStatus: (message, kind) => status(message, kind),
@@ -204,7 +231,8 @@ function commitScoreEdit(change, note = {}) {
         if (!response.ok) throw Error((await response.text()).trim());
         if (project?.id !== id || sourceDirty) return false;
         if (base !== revision) continue; // Something else changed the project: redo on top of it.
-        candidate._ui = project._ui;
+        // Keep the edit's own _ui changes (a lane rename moves its scope probes); only tree navigation made meanwhile is kept.
+        candidate._ui = { ...candidate._ui, tree_expanded: project._ui.tree_expanded };
         historyNote = note; project = candidate; syncProject();
         status(`${note.label || 'Score edited'}. Live playback follows; render to update the WAV.`, 'success');
         return true;
@@ -314,6 +342,8 @@ const rackView = createRackView($('rack-view'), {
     reveal(path);
   },
   onEditParameter(change) {
+    // A dial armed for automation recording writes the lane, not its knob.
+    if (autoRecord && !autoRecord.release([{ ...change, drag: true }]).length) return true;
     if (!project || !allowVisualEdit()) return false;
     try {
       project = editParameter(project, change);
@@ -323,11 +353,12 @@ const rackView = createRackView($('rack-view'), {
     } catch (e) { status(e.message, 'error'); return false; }
   },
   onPreviewParameter(change) {
-    if (!project || sourceDirty) return;
-    try { transport?.previewProject(editParameter(project, change)); }
+    if (!project || sourceDirty || (autoRecord && !autoRecord.capture([{ ...change, drag: true }]).length)) return;
+    try { previewProject(editParameter(project, change)); }
     catch { /* Commit performs the canonical edit/error handling. */ }
   },
-  onCancelParameter() { transport?.restorePreview(); },
+  // Escape on a recorded dial drops its touch; any other drag's preview is undone.
+  onCancelParameter(change) { if (autoRecord) autoRecord.cancel(change); else transport?.restorePreview(); },
   async onReconnect(change) {
     if (!project || !allowVisualEdit()) return false;
     const id = project.id, base = revision;
@@ -360,6 +391,14 @@ const rackView = createRackView($('rack-view'), {
       return true;
     } catch (e) { if (project?.id === id) status(e.message, 'error'); return false; }
   },
+  // "Automate this knob" / Edit lanes: show the lane under the score.
+  onRecordLane: armLane,
+  onShowAutomation({ node, lane }) {
+    setPane('score', true);
+    automationEditor.select({ node, lane });
+  },
+  onLiveTargets(list) { liveTargets = list; planLive(); },
+  onLearnMode(on) { if (on) midiMapper.connect(); },
   onLearnParameter(target) {
     midiMapper.arm(target); rackView.setMidiLearn(midiMapper.armed);
     if (midiMapper.armed) status(`MIDI learn: move a control on your MIDI controller to map ${target.node}.${target.name}.`);
@@ -367,9 +406,19 @@ const rackView = createRackView($('rack-view'), {
   onError: message => status(message, 'error'),
 });
 
+// One Web MIDI connection for the page and its popped-out windows: the live
+// input strip plays its notes, the mapper takes its CCs.
+const midiAccess = createMidiAccess({ navigator: window.navigator, storage, secure: window.isSecureContext });
+
 // MIDI CC mapping: learn, and CCs moving rack controls through the dial-drag
 // preview path, committed once the controller has been idle briefly.
 const midiMapper = createMidiMapper({
+  access: midiAccess,
+  onAccess(ok) {
+    const { text } = describeMidi(midiAccess.state);
+    if (!ok) status(`MIDI learn needs MIDI access. ${text}`, 'error');
+    else if (!midiMapper.armed) status(`${text} MIDI learn: click a dial or macro, then move a control.`);
+  },
   getProject: () => project && !sourceDirty ? project : null,
   onLearn(mapping) {
     rackView.setMidiLearn(null);
@@ -379,19 +428,28 @@ const midiMapper = createMidiMapper({
     } catch (e) { status(e.message, 'error'); }
   },
   onPreview(changes) {
+    changes = autoRecord ? autoRecord.capture(changes) : changes;
+    if (!changes.length) return;
     rackView.showParameters(changes);
-    try { transport?.previewProject(changes.reduce(editParameter, project)); }
+    try { previewProject(changes.reduce(editParameter, project)); }
     catch { /* Commit performs the canonical edit/error handling. */ }
   },
   onCommit(changes) {
+    changes = autoRecord ? autoRecord.release(changes) : changes;
+    if (!changes.length) return;
     try {
       // A controller burst commits when idle; bursts close together are one undo step.
       project = changes.reduce(editParameter, project);
       historyNote = { label: 'MIDI control', coalesce: `midi:${changes.map(c => `${c.nodeIndex}.${c.name}`).sort().join(',')}` }; syncProject();
       status(`MIDI set ${changes.map(c => `${project.nodes[c.nodeIndex]?.id}.${c.name} ${c.value}`).join(', ')}.`, 'success');
-    } catch (e) { transport?.restorePreview(); status(e.message, 'error'); }
+    } catch (e) { restorePreview(); status(e.message, 'error'); }
   },
 });
+
+// Live previews go through the automation recorder, which composes them with
+// a running pass (held lane, recorded touches) so the two never fight.
+function previewProject(candidate) { if (autoRecord) autoRecord.preview(candidate); else transport?.previewProject(candidate); }
+function restorePreview() { if (autoRecord) autoRecord.restore(); else transport?.restorePreview(); }
 
 paneWindows = createPaneWindows({
   panes: paneElements.filter(pane => pane.classList.contains('pane')),
@@ -404,22 +462,95 @@ paneWindows = createPaneWindows({
   },
 });
 
+// Live LEDs on patched rack knobs: the summed value (knob + cable) at the
+// audible position. Automation lanes and constants are computed here from the
+// song position; other sources are read from engine input probes on the scope
+// channels the oscilloscope is not using. Repainted at most ~30 times a second.
+let liveTargets = [], meterPlan = { local: [], probes: [] }, meterFrame = 0, meterAt = 0, meterShown = new Map();
+const meterBuffer = createMeterBuffer();
+function planLive() {
+  const scopeProbes = project ? probeList(project) : [], used = new Set(scopeProbes.map(p => p.channel));
+  const previous = meterPlan;
+  meterPlan = project ? planMeters(project, liveTargets, SCOPE_CHANNELS.filter(c => !used.has(c))) : { local: [], probes: [] };
+  transport?.setProbes([...scopeProbes, ...meterPlan.probes.map(({ channel, node, port, direction }) => ({ channel, node, port, direction }))]);
+  // LEDs no longer metered go dark.
+  const keep = new Set([...meterPlan.local, ...meterPlan.probes].map(m => `${m.nodeIndex}/${m.port}`));
+  const off = [...previous.local, ...previous.probes].filter(m => !keep.has(`${m.nodeIndex}/${m.port}`)).map(m => ({ nodeIndex: m.nodeIndex, name: m.port, value: null }));
+  if (off.length) rackView.showLive(off);
+  meterShown = new Map();
+  scheduleMeters();
+}
+function scheduleMeters() { if (!meterFrame && (meterPlan.local.length || meterPlan.probes.length)) meterFrame = requestAnimationFrame(paintMeters); }
+// Animates only while the transport plays; otherwise one paint per change
+// (project, visible dials, playhead moves such as seeks and scrubs).
+function paintMeters(now) {
+  meterFrame = 0;
+  if (!project || (!meterPlan.local.length && !meterPlan.probes.length)) return;
+  if (now - meterAt < 33) { scheduleMeters(); return; }
+  {
+    meterAt = now;
+    const position = transport?.scopePosition() ?? { frame: 0, sampleRate: 44100, playing: false, live: false };
+    const beat = position.frame / (position.sampleRate || 44100) * (Number(project.bpm) || 120) / 60, changes = [];
+    const show = (nodeIndex, name, value) => {
+      const key = `${nodeIndex}/${name}`;
+      if (meterShown.get(key) !== value) { meterShown.set(key, value); changes.push({ nodeIndex, name, value }); }
+    };
+    for (const source of meterPlan.local) show(source.nodeIndex, source.port, localInputValue(project, source, beat));
+    for (const probe of meterPlan.probes) show(probe.nodeIndex, probe.port, position.playing && position.live ? meterBuffer.valueAt(probe.channel, position.frame) : null);
+    if (changes.length) rackView.showLive(changes);
+    if (position.playing) scheduleMeters();
+  }
+}
+function probeForScope(block) {
+  meterBuffer.push(block);
+  // Meter channels are not oscilloscope inputs: hide them from the scope.
+  const meters = new Set(meterPlan.probes.map(p => p.channel));
+  scopeView.push(meters.size ? { ...block, channels: block.channels.map(c => meters.has(c) ? '' : c) } : block);
+}
+
 transport = createTransportUI($('transport'), {
-  audio, wave: $('wave'), onTime: seconds => scoreView.setTime(seconds),
+  audio, wave: $('wave'), onTime: seconds => { scoreView.setTime(seconds); automationEditor.setTime(seconds); scheduleMeters(); },
   onError: message => status(message, 'error'),
-  onStateChange: patch => persistView('transport', patch),
+  onStateChange: patch => { persistView('transport', patch); if ('loop' in patch || 'start' in patch || 'end' in patch) automationEditor.setLoop(transportLoop()); },
   canPlay: () => !!project && allowVisualEdit(),
   renderedMatches: () => rendered?.id === project?.id && rendered.signature === currentSignature,
   renderedNote: () => rendered?.muted || '',
-  onProbe: block => scopeView.push(block), onProbeReset: () => scopeView.reset(),
-  onPlayState: playing => liveInput?.transportPlaying(playing),
+  onProbe: probeForScope, onProbeReset: () => { scopeView.reset(); meterBuffer.reset(); },
+  onPlayState: playing => { liveInput?.transportPlaying(playing); autoRecord?.transportPlaying(playing); scheduleMeters(); },
   onClips: state => clipLauncher?.setClips(state),
 });
 
 // Live cue mode: the clip launcher sends cues through the live transport.
 clipLauncher = createClipLauncher($('clip-launcher'), {
-  onPerform: on => transport.setPerformance(on),
+  onPerform: on => { const ok = transport.setPerformance(on); performing = on && ok; return ok; },
   onCue: cues => transport.cue(cues),
+});
+
+// Automation recording: control moves during playback written into a lane.
+// Other panes arm lanes with autoRecord.armLane(node, lane, source).
+autoRecord = createAutomationRecordUI($('automation-record'), {
+  transport, midi: midiAccess, isPerforming: () => performing,
+  canRecord: () => !!project && allowVisualEdit(), // raw CC sources (rack edits check this themselves)
+  onPreview: candidate => transport.previewProject(candidate),
+  onRestore: () => transport.restorePreview(),
+  onCommit({ project: candidate, message }) {
+    // One undo step per pass. The merge keeps the lane schema (sorted
+    // beats, values in range, point limits), so no engine round trip.
+    if (!project || candidate.id !== project.id) return;
+    historyNote = { label: 'automation recording' }; project = candidate; syncProject();
+    status(message, 'success');
+  },
+  // A dial being recorded shows the value heard, then its knob part again.
+  onShowRecording({ nodeIndex, name, value, knob }) {
+    rackView.showRecording([{ nodeIndex, name, value }]);
+    if (value === null && typeof knob === 'number') rackView.showParameters([{ nodeIndex, name, value: knob }]);
+  },
+  onArmChange(armed) {
+    automationEditor.setArmed(armed ? [`${armed.node}.${armed.lane}`] : []);
+    rackView.setRecordArmed(armed);
+    if (armed) status(`${armed.node}.${armed.lane} armed: moves of ${armed.source.cc === null ? 'the next MIDI CC' : armed.source.cc !== undefined ? `CC ${armed.source.cc}` : `${armed.source.node}.${armed.source.param}`} while the transport plays are recorded into it.`);
+  },
+  onStatus: message => status(message), onError: message => status(message, 'error'),
 });
 
 const renderControls = createRenderOptionsUI(document, { transport, onStems: () => renderStems() });
@@ -427,7 +558,7 @@ const renderControls = createRenderOptionsUI(document, { transport, onStems: () 
 liveInput = createLiveInputUI($('live-input'), {
   transport, available: window.isSecureContext && typeof AudioWorkletNode !== 'undefined',
   onError: message => status(message, 'error'), onStatus: message => status(message, 'success'),
-  onControlChange: event => midiMapper.handle(event),
+  midi: midiAccess,
   onDownload: bytes => downloadBlob(new Blob([bytes], { type: 'audio/midi' }), slug(project?.title) + '-take.mid'),
   async onWriteTake(take) {
     if (!project || !allowVisualEdit()) return;
@@ -444,11 +575,14 @@ liveInput = createLiveInputUI($('live-input'), {
     } catch (e) { if (project?.id === id) status(e.message, 'error'); }
   },
 });
+// Reconnect without a prompt when MIDI permission is already granted.
+void midiAccess.restore();
 
+function transportLoop() { const t = browserState.transport || {}; return { enabled: !!t.loop, start: Number(t.start) || 0, end: Number(t.end) || 0 }; }
 function refreshPane(name) {
   if (name === 'rack') { rackView.refreshLayout(); scopeView.refresh(); }
   if (name === 'score') {
-    scoreView.refreshLayout();
+    scoreView.refreshLayout(); automationEditor.refreshLayout();
   }
   bindHistoryKeys($(`${name}-pane`)?.ownerDocument.defaultView);
   if (name === 'monitor') { drawWave(); transport?.refresh(); liveInput?.refresh(); }
@@ -468,7 +602,7 @@ function restorePanes() {
     $(`${name}-pane`).open = typeof saved === 'boolean' ? saved : defaultOpen;
   }
   settingPanes = false;
-  requestAnimationFrame(() => { scoreView.refreshLayout(); rackView.refreshLayout(); drawWave(); });
+  requestAnimationFrame(() => { scoreView.refreshLayout(); automationEditor.refreshLayout(); rackView.refreshLayout(); drawWave(); });
 }
 for (const pane of paneElements) {
   pane.addEventListener('toggle', () => {
@@ -509,6 +643,8 @@ function syncProject({ redrawTree = true } = {}) {
   if (redrawTree) tree.setProject(project);
   scoreView.setProject(project, browserState.score || {});
   scoreEditor.setProject(project, browserState.editor || {});
+  automationEditor.setProject(project, browserState.automation || {});
+  automationEditor.setAxis(browserState.score || null); automationEditor.setLoop(transportLoop());
   rackView.setProject(project, browserState.rack || {});
   // MIDI learn is keyed by project and node id: a switch, undo or removal that loses the node disarms it.
   if (midiMapper.validate()) { rackView.setMidiLearn(null); status('MIDI learn cancelled: the armed control is no longer in the project.'); }
@@ -516,9 +652,10 @@ function syncProject({ redrawTree = true } = {}) {
   for (const id of moduleWindows.ids()) if (!ids.has(id)) moduleWindows.dock(id);
   transport?.setProject(project, browserState.transport || {});
   liveInput?.setProject(project);
+  autoRecord?.setProject(project);
   clipLauncher?.setProject(project);
   const scope = scopeState(project);
-  transport?.setProbes(probeList(project));
+  planLive();
   scopeView.setInputs({ ...scope, labels: probeLabels(project), unresolved: [] });
   markRenderState(); updateSourceStatus(); recordHistory(); saveDraft();
 }
@@ -723,7 +860,7 @@ window.addEventListener('pagehide', event => {
   layoutSuspended = true;
   paneWindows?.dockAll(); moduleWindows.dockAll(); saveDraft();
   if (event.persisted) layoutSuspended = false;
-  if (event.persisted) transport?.pause(); else { liveInput?.destroy(); transport?.destroy(); }
+  if (event.persisted) transport?.pause(); else { liveInput?.destroy(); autoRecord?.destroy(); midiMapper.destroy(); midiAccess.destroy(); transport?.destroy(); }
 });
 
 (async () => {

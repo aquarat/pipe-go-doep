@@ -71,7 +71,7 @@ func TestFactoryValidation(t *testing.T) {
 
 func TestPortContract(t *testing.T) {
 	wantInputs := map[string]string{
-		"constant": "value", "sine": "freq,reset", "pulse": "freq,duty,reset", "triangle": "freq,reset", "saw": "freq,reset", "wavetable": "freq,reset", "noise": "freq,reset", "adsr": "gate,trigger", "vca": "in,gain", "mixer": "a,b,c,d", "pan": "in,pan", "lowpass": "in,cutoff", "delay": "in,time,feedback,mix", "drive": "in,amount", "bitcrush": "in,bits,rate", "table": "freq,trigger", "lfo": "rate,trigger,depth,offset", "ahd": "trigger",
+		"constant": "value", "sine": "freq,tune,reset", "pulse": "freq,tune,duty,reset", "triangle": "freq,tune,reset", "saw": "freq,tune,reset", "wavetable": "freq,tune,bits,reset", "noise": "freq,reset", "adsr": "gate,trigger,attack,decay,sustain,release", "vca": "in,gain", "mixer": "a,b,c,d,gain_a,gain_b,gain_c,gain_d", "pan": "in,pan", "lowpass": "in,cutoff", "delay": "in,time,feedback,mix", "drive": "in,amount", "bitcrush": "in,bits,rate", "table": "freq,trigger,step", "lfo": "rate,trigger,depth,offset", "ahd": "trigger,attack,hold,decay",
 	}
 	for _, kind := range moduleKinds {
 		m, _, _ := setup(t, kind, nil, 48000, 0)

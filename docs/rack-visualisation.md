@@ -8,14 +8,18 @@ There are no runtime dependencies or external assets.
 const rack = createRackView(root, {
   onStateChange, onReveal, onEditParameter, onRevealParameter, onReconnect, onError,
   onPreviewParameter, onCancelParameter,
-  onEditProject, onLearnParameter, // patching aids and MIDI learn (see below)
+  onEditProject, onLearnParameter, onLearnMode, // patching aids and MIDI learn (see below)
+  onRecordLane, // optional: arm automation recording ({node, lane, source, armed})
   scopeScreen, onProbe, // optional oscilloscope faceplate (see below)
   onPopOutModule, onPopInModule, // optional module windows (see below)
 });
 rack.setProject(project, savedRackState);
 rack.setDetached(new Map([['lead', hostElement], ['$scope', scopeHost]]));
 rack.setMidiLearn({nodeIndex, name}); // or null: show the control armed for MIDI learn
+rack.setRecordArmed({node, lane, source: {node, param}}); // or null: the lane armed for recording
+rack.showRecording([{nodeIndex, name, value}]); // a dial being recorded shows the value heard; null: its knob again
 rack.showParameters([{nodeIndex, name, value}]); // move controls without callbacks (MIDI CCs)
+rack.showLive([{nodeIndex, name, value}]); // LED on a patched dial: summed live value, null = off
 rack.refreshLayout(); // after expanding a hidden pane, adopting it into a popup, or a module window resize
 rack.destroy();
 ```
@@ -57,6 +61,16 @@ rack.destroy();
   Each valid connection is drawn, including fan-out and cross-row connections.
   Missing endpoints remain in the unresolved-route list rather than acquiring
   fabricated destinations.
+
+## Knob + cable, automation
+
+Under score format 2 a patched input's dial is a bipolar offset (`KNOB + CV`,
+0 at the top) with an LED for the summed live value; v1 documents keep
+`PATCHED`. Right-click or Shift+F10 on a dial opens **Automate this knob**,
+**MIDI learn** and **Reveal JSON**; the module inspector has **Automate** too.
+Automation modules show a sparkline per lane, one output jack per lane and
+**Edit lanes**, which calls `onShowAutomation({node, lane})`. Details:
+[automation-editor.md](automation-editor.md).
 
 ## Navigation and persistence
 
@@ -225,7 +239,16 @@ component never mutates the project.
   mapping show `CC74`. The **MIDI map (n)** list edits each mapping's channel,
   min and max and removes it. Macro knobs, MIDI map fields and the trim form
   carry `data-focus-key`, so keyboard focus returns to the same control after
-  the rebuild that follows a committed edit. See [live-input.md](live-input.md#midi-cc-mapping).
+  the rebuild that follows a committed edit. Turning learn mode on calls the
+  optional `onLearnMode(on)` from the click, so the coordinator can ask for MIDI
+  access there. See [live-input.md](live-input.md#midi-cc-mapping).
+- **Automation recording toggles** (with `onRecordLane`). A MIDI map row whose
+  control is cabled from an automation lane has **● Rec** (`.rack-midi-rec`,
+  `aria-pressed`), and a dial fed by a lane has **Record automation into …** /
+  **Stop recording automation** in its context menu. Both call
+  `onRecordLane({node, lane, source: {node, param}, armed})`; the shown state
+  comes from `setRecordArmed`. See
+  [live-input.md](live-input.md#recording-automation).
 
 ## Module windows (pop-out)
 

@@ -72,6 +72,13 @@ treats projects as read-only (edits come from the pattern editor below) and they
 may be incomplete while editing. No synthetic project IDs or
 audio graph changes are made by this component.
 
+## Automation lanes
+
+Between the view and the pattern editor, the automation lane editor shows an
+`automation` module's lanes on the score's beat axis (same head column, zoom and
+scroll while **Follow score** is on), with the playhead and loop range. See
+[automation-editor.md](automation-editor.md).
+
 ## Pattern editor
 
 Below the view, `static/score-editor.js` (with `score-editor.css`) edits one

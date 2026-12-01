@@ -1,6 +1,6 @@
 # Original demo compositions
 
-The first two JSON files are standalone version-1 scores: no samples, plugins, network access, or runtime generators are required. They share a newly written motif, not a quotation from Samurai Shodown or another game. The influence is the economical phrasing and bright timbral contrast of Japanese arcade/handheld music.
+The first two JSON files are standalone version-2 scores: no samples, plugins, network access, or runtime generators are required. They share a newly written motif, not a quotation from Samurai Shodown or another game. The influence is the economical phrasing and bright timbral contrast of Japanese arcade/handheld music.
 
 | Score | Tempo | Form | Music + tail |
 | --- | --- | --- | --- |

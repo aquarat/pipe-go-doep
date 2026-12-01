@@ -4,8 +4,7 @@ import "math"
 
 type utility struct {
 	ports
-	kind  string
-	gains [4]float64
+	kind string
 }
 
 func (m *utility) Tick(in, out []float64) {
@@ -16,8 +15,8 @@ func (m *utility) Tick(in, out []float64) {
 		out[0] = signal(signal(in[0]) * bound(in[1], -16, 16))
 	case "mixer":
 		var sum float64
-		for i, gain := range m.gains {
-			sum += signal(in[i]) * gain
+		for i := range 4 {
+			sum += signal(in[i]) * bound(in[4+i], -16, 16)
 		}
 		out[0] = signal(sum)
 	case "pan":

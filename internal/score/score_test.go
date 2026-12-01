@@ -13,7 +13,7 @@ func number(x float64) *float64 { return &x }
 
 func fixture() *Document {
 	return &Document{
-		Version: 1, SampleRate: 8000, BPM: 120, Beats: 4,
+		Version: Version, SampleRate: 8000, BPM: 120, Beats: 4,
 		Tracks:      []Track{{ID: "melody", Patterns: map[string][]Step{"a": {{Note: "A4", Beats: 1}}}, Order: Order("a")}},
 		Nodes:       []Node{{ID: "seq", Type: "sequence", Track: "melody"}, {ID: "osc", Type: "sine"}},
 		Connections: []Connection{{From: "seq.freq", To: "osc.freq"}},
@@ -37,7 +37,7 @@ func TestParseStrict(t *testing.T) {
 		})
 	}
 	for name, input := range map[string]string{
-		"unknown root":   strings.Replace(valid, `"version":1`, `"version":1,"typo":0`, 1),
+		"unknown root":   strings.Replace(valid, `"version":2`, `"version":2,"typo":0`, 1),
 		"unknown step":   strings.Replace(valid, `"note":"A4"`, `"note":"A4","typo":0`, 1),
 		"unknown node":   strings.Replace(valid, `"type":"sine"`, `"type":"sine","typo":0`, 1),
 		"unknown output": strings.Replace(valid, `"gain":0.5`, `"gain":0.5,"typo":0`, 1),
@@ -62,7 +62,7 @@ func (brokenReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestValidate(t *testing.T) {
 	cases := map[string]func(*Document){
-		"version":                 func(d *Document) { d.Version = 2 },
+		"version":                 func(d *Document) { d.Version = 3 },
 		"low rate":                func(d *Document) { d.SampleRate = 7999 },
 		"high rate":               func(d *Document) { d.SampleRate = 96001 },
 		"zero bpm":                func(d *Document) { d.BPM = 0 },
@@ -327,5 +327,43 @@ func TestCompileMinimumOnsetSpacing(t *testing.T) {
 				t.Fatalf("unexpected one-sample event timing: %+v", events)
 			}
 		})
+	}
+}
+
+func TestMigrateAndDowngrade(t *testing.T) {
+	d := fixture()
+	d.Version = 1
+	d.Nodes[1].Params = map[string]float64{"freq": 300, "reset": 0}
+	if !Migrate(d) || d.Version != 2 {
+		t.Fatal("not migrated")
+	}
+	if _, ok := d.Nodes[1].Params["freq"]; ok || d.Nodes[1].Params["reset"] != 0 {
+		t.Fatalf("params %v", d.Nodes[1].Params)
+	}
+	if Migrate(d) {
+		t.Fatal("migrated twice")
+	}
+	d.Nodes[1].Params["freq"] = 12
+	d.Connections[0].Offset = number(3)
+	if err := Downgrade(d); err != nil || d.Version != 1 || *d.Connections[0].Offset != 15 {
+		t.Fatalf("downgrade %v %+v", err, d.Connections[0])
+	}
+	if _, ok := d.Nodes[1].Params["freq"]; ok {
+		t.Fatal("knob kept")
+	}
+	if Downgrade(d) == nil {
+		t.Fatal("downgraded a v1 document")
+	}
+	e := fixture()
+	e.Nodes[1].Params = map[string]float64{"freq": 1e6}
+	e.Connections[0].Offset = number(1)
+	if Downgrade(e) == nil || e.Version != 2 || e.Nodes[1].Params["freq"] != 1e6 {
+		t.Fatal("out-of-range fold changed the document")
+	}
+	// Parse migrates; a v1 parse returns version 2.
+	b, _ := json.Marshal(func() *Document { f := fixture(); f.Version = 1; return f }())
+	parsed, err := Parse(strings.NewReader(string(b)))
+	if err != nil || parsed.Version != 2 {
+		t.Fatalf("parse: %v %v", err, parsed)
 	}
 }

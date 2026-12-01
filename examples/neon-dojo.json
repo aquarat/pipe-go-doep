@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "id": "8e1f1333-71dd-439e-a1e6-b5028cdc7c23",
   "title": "Neon Dojo",
   "sample_rate": 44100,
@@ -3867,9 +3867,7 @@
     {
       "id": "melody_filter",
       "type": "lowpass",
-      "params": {
-        "cutoff": 3200
-      }
+      "params": {}
     },
     {
       "id": "melody_env",

@@ -1,4 +1,4 @@
-# Score format (version 1)
+# Score format (version 2)
 
 A score is one JSON object describing tempo, monophonic tracks, a modular audio
 graph, and explicit stereo outputs. `internal/score.Parse(io.Reader)` decodes and
@@ -10,7 +10,7 @@ note events. These operations use only the Go standard library.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "title": "Two notes",
   "sample_rate": 48000,
   "bpm": 120,
@@ -49,11 +49,56 @@ note events. These operations use only the Go standard library.
 }
 ```
 
+## Versions and CV summing
+
+**Version 2** (current) patches like a Eurorack: every module input has a knob
+(the node's param of the same name) and a jack. For an input with a cable, the
+module sees, every sample,
+
+```
+knob + source × scale + offset      clamped to the input's range
+```
+
+where `knob` is the node's explicit param for that input, or **0** when it is
+absent (a centred knob). A patched input's knob is an offset: it may be anywhere
+within ±(max − min) of the input's range, widened to include the range itself
+(`dsp.PatchedKnobRange`; a patched lowpass `cutoff` knob may be 0 or −500
+although the unpatched range starts at 1, and every knob valid unpatched stays
+valid once patched). Unpatched params keep their
+normal ranges; a version 1 document's params keep version 1 validation. An input without a cable sees its explicit param, or
+the port default, exactly as before. One cable per input; use a mixer to sum
+several sources. So `{"cutoff": 800}` plus an LFO cable sweeps around 800 Hz,
+and a cable into an input with no knob delivers the cable's value alone.
+
+**Version 1** meant "a cable replaces the knob": an explicit param on a patched
+input had no effect. `score.Parse` accepts both and returns version 2:
+`score.Migrate` deletes explicit params on patched inputs (they never did
+anything) and sets `version` to 2, so a version 1 document renders
+byte-identically after migration (checked against the 88ecdb4 build for every
+bundled example; see the 2026-12-01 decision record). The CLI, the WASM worker
+and the native server all parse through it; the workbench migrates the same way
+in JavaScript when it loads a project (`migrateProject` in `project-state.js`),
+before filling in default knobs. A version 1 document may contain anything
+version 2 can (automation nodes included); it is migrated by the same rule.
+`engine.Compile` given an unmigrated version 1 `Document` built in Go applies
+the version 1 rule directly.
+
+`score.Downgrade` goes the other way for tools that want version 1: each knob
+on a patched input is folded into its cable's `offset` and deleted. The result
+means the same, though the additions round in another order, and ports added
+since (for example `tune`) are kept, so an older build may still reject it.
+
+The engine clamps a summed value (knob ≠ 0) itself, except an oscillator's
+`freq`, which the oscillator clamps only after `tune` scales it (so a knob of k
+is exactly a cable offset of k); an unsummed cable's value is
+clamped by the module to the same range, so the module sees the same number
+either way. A scope probe on a summed input shows the clamped sum.
+
 ## Document fields
 
 | Field | Meaning / bounds |
 | --- | --- |
-| `version` | Must be integer `1`. |
+| `version` | Integer `2` (current) or `1` (migrated on parse; see [Versions](#versions-and-cv-summing)). Every save writes 2. |
 | `id` | Optional project UUID; absent/empty means a legacy document without identity. |
 | `_ui` | Optional editor metadata: `tree_expanded`, `scope` and `midi_map`. |
 | `title` | Optional display text, at most 1024 UTF-8 bytes. |
@@ -82,7 +127,7 @@ respective namespaces. Pattern names are local to a track.
 
 ## Project identity and editor state
 
-`id` and `_ui` are backward-compatible additive fields in version **1**. Existing
+`id` and `_ui` are backward-compatible additive fields (since version **1**). Existing
 scores without either field still parse. Neither field affects scheduling, DSP,
 random seeds, or rendered audio. Go preserves a supplied identity when parsing
 and serializing; it does not generate one. The browser assigns a UUID when loading
@@ -339,7 +384,31 @@ accept no static parameters. Other node types and their parameter names/ranges
 are validated by the DSP factory. Score validation bounds every static parameter
 to a finite number in −1e9–1e9 and checks names. Only `table` nodes may specify
 `rows` (1–16 rows of `{"transpose": −48..48, "level": 0..1}`, both optional);
-see [the table module](modules.md#table).
+see [the table module](modules.md#table). Only `automation` nodes may specify
+`lanes`, and they require them (see below); they accept no `params` or `track`.
+
+### Automation lanes
+
+An `automation` node's outputs are its `lanes`
+([the automation module](modules.md#automation)):
+
+```json
+{"id": "auto", "type": "automation", "lanes": [
+  {"id": "cutoff", "min": 200, "max": 8000, "points": [
+    {"beat": 0, "value": 400}, {"beat": 16, "value": 6000, "curve": "smooth"}]}
+]}
+```
+
+- `lanes`: 1–8 lanes. Each lane has an `id` (an identifier, unique within the
+  node; it is the output port name), finite `min` < `max`, each within
+  −1e6..1e6, and `points` (0–4096; may be omitted or `null`, meaning none).
+- A point has `beat` (finite, 0..1e6, strictly greater than the previous
+  point's), `value` (within the lane's `[min, max]`) and an optional `curve`
+  for the segment to the next point: `linear` (default; omitted when saved by
+  the workbench), `step`, `smooth` or `exp`. Unknown curve names are rejected.
+- At most 16,384 points per document across all lanes of all nodes.
+- Beats are on the song clock without groove; points past `beats` are allowed
+  (they matter in live cue mode, which plays past the song end).
 
 Connections specify `from` and `to` as `node.port`. Score validation checks
 reference syntax, node existence, and one source per destination input.
@@ -373,6 +442,7 @@ The following limits apply **across the entire document**, not per track:
 | Expanded steps after order repetition | 262,144 |
 | Potential note events after order repetition (retrigger hits count) | 131,072 |
 | Parameters per node | 32 |
+| Automation lanes per node / points per lane / points per document | 8 / 4096 / 16,384 |
 | Expanded JSON-tree paths | 4096 |
 | Bytes per JSON-tree path | 1024 |
 

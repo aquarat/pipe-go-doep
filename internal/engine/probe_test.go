@@ -114,7 +114,7 @@ func TestProbesMatchCompiledPatchAndDoNotChangeAudio(t *testing.T) {
 		for i := 0; i < len(block)/2; i++ {
 			_, right := p.tick()
 			want := []float64{
-				p.units[index["env"]].outputs[0], p.units[index["amp"]].inputs[1], p.units[index["osc"]].inputs[1],
+				p.units[index["env"]].outputs[0], p.units[index["amp"]].inputs[1], p.units[index["osc"]].inputs[2],
 				p.units[index["delay"]].outputs[0], right,
 			}
 			for ch, w := range want {
@@ -127,7 +127,7 @@ func TestProbesMatchCompiledPatchAndDoNotChangeAudio(t *testing.T) {
 	if !reflect.DeepEqual(pcm, plain) {
 		t.Fatal("probes changed audio output")
 	}
-	if p.units[index["osc"]].inputs[1] != .3 {
+	if p.units[index["osc"]].inputs[2] != .3 {
 		t.Fatal("duty base value not used")
 	}
 }

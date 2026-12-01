@@ -195,7 +195,7 @@ func RenderWithOptions(ctx context.Context, d *score.Document, w io.Writer, o Re
 	for _, id := range o.Mute {
 		muted[id] = true
 	}
-	seqs := p.sequences()
+	seqs, autos := p.sequences(), p.automations()
 	for _, seq := range seqs {
 		seq.mute = muted[seq.track]
 	}
@@ -228,11 +228,21 @@ func RenderWithOptions(ctx context.Context, d *score.Document, w io.Writer, o Re
 					seq.rewind(plan.start)
 					seq.restart = true
 				}
+				for _, a := range autos {
+					a.seek(plan.start)
+				}
 				segmentEnd += plan.length
 			} else {
 				if plan.release {
 					for _, seq := range seqs {
 						seq.hold = true
+					}
+					for _, a := range autos {
+						// Hold the last rendered sample's value, not the
+						// end sample's: a point on the end beat belongs to
+						// the next section.
+						a.seek(a.sample - 1)
+						a.hold = true
 					}
 				}
 				segmentEnd = frames

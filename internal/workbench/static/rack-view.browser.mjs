@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const model = Buffer.from(await readFile(new URL('./rack-model.js', import.meta.url), 'utf8')).toString('base64');
-const js = (await readFile(new URL('./rack-view.js', import.meta.url), 'utf8')).replace("'./rack-model.js'", `'data:text/javascript;base64,${model}'`);
+import { inlineSource } from './inline-modules.mjs';
+const js = await inlineSource(new URL('./rack-view.js', import.meta.url));
 const css = await readFile(new URL('./rack-view.css', import.meta.url), 'utf8');
 const scopeJS = Buffer.from(await readFile(new URL('./scope-view.js', import.meta.url))).toString('base64');
 const scopeCSS = await readFile(new URL('./scope-view.css', import.meta.url), 'utf8');
@@ -272,11 +272,11 @@ test('incomplete hostile drafts remain text-safe; explicit zero and patched defa
 });
 
 test('materialized signal defaults stay compact and input jacks reveal exact parameter fields', async t => {
-  const { materializeDefaults } = await import(`data:text/javascript;base64,${model}`);
+  const { materializeDefaults } = await import('./rack-model.js');
   const project = structuredClone(smallPatch); materializeDefaults(project);
   const page = await setup(t, project);
   assert.equal(await page.locator('[data-module-type="mixer"] .rack-param').count(), 4);
-  assert.equal(await page.locator('[data-module-type="sine"] .rack-param').count(), 1);
+  assert.equal(await page.locator('[data-module-type="sine"] .rack-param').count(), 2, 'freq and tune');
   const reset = page.locator('.rack-module[data-node-key="node:0"] .rack-jack[data-port="reset"]');
   await reset.click();
   assert.deepEqual(await page.evaluate(() => window.parameterReveals.at(-1)), { nodeIndex: 0, name: 'reset', value: 0 });
@@ -316,7 +316,8 @@ test('compact HP modules are much denser and keep endpoints accurate after zoom'
   // The previous fixed faceplates were at least 210 px wide and 350 px tall.
   for (const card of widths) {
     assert.equal(card.width, card.hp * 15);
-    assert.ok(card.width < 210 && card.height < 350, JSON.stringify(card));
+    // Score v2 gave the mixer four gain jacks (eight inputs), so it may be wider.
+    assert.ok((card.type === 'mixer' ? card.width <= 240 : card.width < 210) && card.height < 350, JSON.stringify(card));
   }
   assert.ok(widths.filter(card => card.type === 'vca').every(card => card.width <= 105));
   assert.ok(widths.find(card => card.type === 'mixer').hp > widths.find(card => card.type === 'vca').hp);
@@ -509,7 +510,7 @@ test('popped-out module: rack stub keeps cables, window faceplate edits, focus a
   assert.match(await stub.textContent(), /osc/); assert.match(await stub.textContent(), /sine/); assert.match(await stub.textContent(), /In window/);
   assert.equal(await stub.locator('.rack-param').count(), 0);
   assert.equal(await stub.locator('.rack-module-pop').count(), 0);
-  assert.deepEqual(await stub.locator('.rack-jack').evaluateAll(j => j.map(x => `${x.dataset.direction}.${x.dataset.port}`)), ['input.freq', 'input.reset', 'output.out']);
+  assert.deepEqual(await stub.locator('.rack-jack').evaluateAll(j => j.map(x => `${x.dataset.direction}.${x.dataset.port}`)), ['input.freq', 'input.tune', 'input.reset', 'output.out']);
   // Cables attach to the stub's jacks exactly.
   assert.equal(await endpointsInRings(page), true);
   const wire = (await page.locator('.rack-cable-wire').first().getAttribute('d')).split(' ').map(Number);

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/workbench.css">
   <link rel="stylesheet" href="/static/score-view.css">
   <link rel="stylesheet" href="/static/score-editor.css">
+  <link rel="stylesheet" href="/static/automation-editor.css">
   <link rel="stylesheet" href="/static/rack-view.css">
   <link rel="stylesheet" href="/static/scope-view.css">
   <link rel="stylesheet" href="/static/pane-windows.css">
@@ -75,11 +76,15 @@
         <div class="live-input-row">
           <label class="live-input-switch"><input id="input-enabled" type="checkbox" autocomplete="off"> Play live</label>
           <label>Track <select id="input-track" autocomplete="off"></select></label>
-          <button id="input-midi" type="button" title="Use a MIDI keyboard connected to this computer">Connect MIDI</button>
+          <button id="input-midi" type="button" title="Use a MIDI keyboard or controller connected to this computer">Connect MIDI</button>
           <label title="A–K play a white-key octave, W E T Y U O P the black keys; Z / X change octave, C / V velocity"><input id="input-keys" type="checkbox" checked autocomplete="off"> Computer keys</label>
           <output id="input-octave" aria-label="Computer keys octave and velocity"></output>
           <output id="input-note" class="live-input-note" aria-label="Note playing">—</output>
           <label title="Audio queued ahead of the speakers. Auto starts at 30 ms and adds 10 ms after each dropout, up to 100 ms.">Buffer <select id="input-buffer"><option value="auto" selected>Auto</option><option value="0.02">20 ms</option><option value="0.03">30 ms</option><option value="0.05">50 ms</option><option value="0.08">80 ms</option></select></label>
+        </div>
+        <div class="live-input-row live-input-midi">
+          <span id="input-midi-status" role="status"></span>
+          <span id="input-midi-devices" class="live-input-devices" role="group" aria-label="MIDI inputs" hidden></span>
         </div>
         <div class="live-input-row">
           <button id="record" type="button">● Record</button>
@@ -90,7 +95,7 @@
           <button id="take-midi" type="button">Download .mid</button>
           <button id="take-discard" type="button">Discard</button>
         </div>
-        <p class="muted live-input-help">The keyboard plays the chosen track's voice and silences that track's score. With the transport stopped the patch keeps running, so you can play while turning knobs. Press Play to play along; a take recorded while the transport plays keeps its place in the score.</p>
+        <p class="muted live-input-help">The keyboard plays the chosen track's voice and silences that track's score. With the transport stopped the patch keeps running, so you can play while turning knobs. Press Play to play along; a take recorded while the transport plays keeps its place in the score. MIDI notes play only while Play live is on; MIDI learn and mapped CCs move rack controls either way.</p>
       </section>
       <section id="clip-launcher" aria-label="Live mode clip launcher"></section>
     </details>
@@ -98,11 +103,13 @@
     <details class="pane" id="score-pane" data-pane="score" open>
       <summary><span class="pane-number">02</span><h2>Score / tracker</h2><span class="pane-meta" id="score-count">Notes, patterns & arrangement</span></summary>
       <div id="score-view" class="visual-pane"></div>
+      <div id="automation-editor" class="visual-pane"></div>
       <div id="score-editor" class="visual-pane"></div>
     </details>
 
     <details class="pane" id="rack-pane" data-pane="rack" open>
       <summary><span class="pane-number">03</span><h2>Patch / virtual rack</h2><span class="pane-meta" id="patch-count">Modules & cables</span></summary>
+      <div id="automation-record" class="automation-record" role="group" aria-label="Automation recording"></div>
       <div id="rack-view" class="visual-pane"></div>
     </details>
 

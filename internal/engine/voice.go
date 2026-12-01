@@ -77,6 +77,9 @@ func (s *Stream) Voices() map[string]Voice {
 func (s *Stream) applyVoices(free bool) {
 	live := free
 	for i := range s.patch.units {
+		if a, ok := s.patch.units[i].module.(*automation); ok {
+			a.free = free // monitor mode holds the value at the playhead
+		}
 		seq, ok := s.patch.units[i].module.(*sequence)
 		if !ok {
 			continue

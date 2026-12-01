@@ -1,8 +1,10 @@
 import {
   MODULES, parameterSpec, portSignal, cableSignal, connectionTrim, trimText, addableTypes, addModule, removeModule,
   addConnection, removeConnection, setConnectionTrim, macroNodes, macroRange, addMacro, addMacroTarget, freeInputs,
-  midiMappings, removeMapping, updateMapping,
+  midiMappings, removeMapping, updateMapping, moduleOutputs, sums, knobBounds,
 } from './rack-model.js';
+import { knobAngle, knobStep, knobValue } from './cv-model.js';
+import { automateKnob, automateProblem, isAutomation, lanesOf, laneSamples, inputCable } from './automation-model.js';
 // Okabe-Ito based hues, lifted for the dark rack: distinct under common colour-vision deficiencies.
 const COLORS = { audio: '#56b4e9', pitch: '#f0e442', gate: '#e69f00', mod: '#e58fc4', left: '#3fcf9f', right: '#a8b0ff' };
 const SIGNAL_LABELS = { audio: 'audio', pitch: 'pitch / Hz', gate: 'gate / trigger', mod: 'modulation', left: 'out L', right: 'out R' };
@@ -80,7 +82,7 @@ export function arrangeModule(controls, inputs, outputs, extraRows = 0) {
 }
 
 /** Native patch rack. Gestures preview locally; the coordinator commits edits. */
-export function createRackView(root, { onStateChange = () => {}, onReveal = () => {}, onEditParameter = () => false, onPreviewParameter = () => {}, onCancelParameter = () => {}, onRevealParameter = () => {}, onReconnect = () => false, onProbe = () => false, onError = () => {}, onPopOutModule = () => {}, onPopInModule = () => {}, onEditProject = () => false, onLearnParameter = () => {}, scopeScreen = null } = {}) {
+export function createRackView(root, { onStateChange = () => {}, onReveal = () => {}, onEditParameter = () => false, onPreviewParameter = () => {}, onCancelParameter = () => {}, onRevealParameter = () => {}, onReconnect = () => false, onProbe = () => false, onError = () => {}, onPopOutModule = () => {}, onPopInModule = () => {}, onEditProject = () => false, onLearnParameter = () => {}, onLearnMode = () => {}, onShowAutomation = () => {}, onLiveTargets = () => {}, onRecordLane = null, scopeScreen = null } = {}) {
   const instance = ++instances;
   // Elements are created in the document they will live in: the rack's, or a module window's.
   let buildDoc = null;
@@ -95,6 +97,10 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   let gesture = null, selectedCable = null, revision = 0, cablePreview = null, observer = null, observedWindow = null;
   // MIDI learn: the toolbar mode, and the control the coordinator has armed. painters: "nodeIndex/name" -> repaint functions.
   let learnMode = false, learnTarget = null, painters = new Map(), midiOpen = false;
+  // Dials being recorded into automation show the value heard ("nodeIndex/name" -> painters).
+  let recordPainters = new Map(), recordShown = new Map();
+  // Live summed values of patched inputs (knob + cable): "nodeIndex/name" -> LED painters; liveKey: last reported targets.
+  let livePainters = new Map(), liveKey = '', liveFrame = 0, menu = null, liveWindow = null;
   const currentWindow = () => root.ownerDocument.defaultView;
   const cancelFrame = value => { if (value) value.win.cancelAnimationFrame(value.id); };
   function requestFrame(callback, win = currentWindow()) { return { win, id: win.requestAnimationFrame(callback) }; }
@@ -166,7 +172,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   autoLabel.append(autoRoute, 'Auto-route new modules');
   const learnButton = button('MIDI learn', () => setLearnMode(!learnMode), 'rack-learn');
   learnButton.setAttribute('aria-pressed', 'false');
-  learnButton.title = 'MIDI learn: click a dial or macro, then move a control on a MIDI controller (Connect MIDI first)';
+  learnButton.title = 'MIDI learn: click a dial or macro, then move a control on a MIDI controller (asks for MIDI access if needed)';
   const learnHint = el('span', 'rack-learn-hint'); learnHint.setAttribute('role', 'status');
   patchbar.append(addLabel, addButton, autoLabel, learnButton, learnHint);
   toolbar.append(patchbar);
@@ -201,6 +207,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   listen(viewport, 'scroll', () => {
     if (restoring || destroyed || scrollFrame) return;
     scrollFrame = requestFrame(() => { scrollFrame = 0; if (!restoring && !destroyed) save({ scrollLeft: viewport.scrollLeft, scrollTop: 0 }); });
+    scheduleLive();
   }, { passive: true });
   listen(root, 'keydown', event => {
     if (event.key === 'Escape') select('');
@@ -262,6 +269,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     learnMode = on;
     learnButton.setAttribute('aria-pressed', String(on)); root.classList.toggle('is-learning', on);
     if (!on && learnTarget) invoke(onLearnParameter, null);
+    invoke(onLearnMode, on); // From the button click: the coordinator may ask for MIDI access.
     paintLearn();
   }
   function learn(nodeIndex, name) {
@@ -303,13 +311,15 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   function makeModel() {
     nodes = array(project.nodes).map((raw, index) => {
       const node = object(raw), id = text(node.id), type = text(node.type);
-      return { ...node, id, type, key: `node:${index}`, pointer: `/nodes/${index}`, index, spec: own(MODULES, type) ? MODULES[type] : { inputs: {}, outputs: [], title: type || 'Incomplete module', family: 'unknown' } };
+      const spec = own(MODULES, type) ? MODULES[type] : { inputs: {}, outputs: [], title: type || 'Incomplete module', family: 'unknown' };
+      // Automation outputs are the node's lane ids, so the spec is per node.
+      return { ...node, id, type, key: `node:${index}`, pointer: `/nodes/${index}`, index, spec: spec.dynamicOutputs ? { ...spec, outputs: moduleOutputs(node) } : spec };
     });
     byID = new Map(nodes.map(n => [n.key, n]));
     const ids = new Map();
     nodes.forEach(n => { if (!ids.has(n.id)) ids.set(n.id, n); });
     firstByID = ids;
-    const portNames = (node, direction) => node ? direction === 'input' ? Object.keys(node.spec.inputs) : node.spec.outputs || ['out'] : [];
+    const portNames = (node, direction) => node ? direction === 'input' ? Object.keys(node.spec.inputs) : moduleOutputs(node) : [];
     function endpoint(ref, direction) {
       const parsed = split(ref), node = ids.get(parsed.id);
       return { ...parsed, key: node?.key, valid: !!node && portNames(node, direction).includes(parsed.port), direction };
@@ -362,23 +372,45 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     }
   }
   function jackKey(key, direction, port) { return JSON.stringify([key, direction, port]); }
-  function wireControl(param, node, name, initial, spec) {
-    const nodeIndex = node.key === OUTPUT ? null : node.index;
-    let value = number(initial, spec?.default ?? 0), pending = false;
+  // A patched input under v2 sums knob and cable: its knob is a bipolar offset, centred at 0.
+  const isPatched = (node, name) => node.key !== OUTPUT && own(node.spec.inputs, name) && edges.some(e => e.to.key === node.key && e.to.port === name);
+  const isBipolar = (node, name) => sums(project) && isPatched(node, name);
+  const signedText = value => value > 0 ? `+${valueText(value)}` : value < 0 ? `−${valueText(-value)}` : '0';
+  function wireControl(param, node, name, initial, found) {
+    const nodeIndex = node.key === OUTPUT ? null : node.index, bipolar = isBipolar(node, name);
+    const spec = found && { ...found, ...knobBounds(found, bipolar) };
+    let value = number(initial, bipolar ? 0 : spec?.default ?? 0), pending = false;
     const change = () => ({ nodeIndex, name, value });
-    const paint = next => {
-      value = next;
-      param.querySelector('.rack-param-value').textContent = valueText(value);
-      param.querySelector('.rack-dial').style.setProperty('--angle', `${dialPosition(name, value, number(project.sample_rate, 44100), node.type)}deg`);
-      param.setAttribute('aria-valuenow', value); param.setAttribute('aria-valuetext', valueText(value));
+    const shown = v => bipolar ? signedText(v) : valueText(v);
+    const dial = param.querySelector('.rack-dial');
+    // While automation recording takes this dial, it shows the value heard
+    // (on the input's own scale, like the LED) instead of its knob part.
+    const recordKey = nodeIndex === null ? '' : learnKey(nodeIndex, name);
+    const draw = () => {
+      const heard = recordShown.get(recordKey), recording = typeof heard === 'number';
+      const v = recording ? heard : value, text = recording ? valueText(v) : shown(v);
+      param.querySelector('.rack-param-value').textContent = text;
+      dial.style.setProperty('--angle', `${found ? knobAngle(found, v, bipolar && !recording) : dialPosition(name, v, number(project.sample_rate, 44100), node.type)}deg`);
+      param.setAttribute('aria-valuenow', v); param.setAttribute('aria-valuetext', recording ? `${text} (recording automation)` : text);
+      param.classList.toggle('is-recording', recording);
     };
+    const paint = next => { value = next; draw(); };
     const normalize = next => clamp(Number((spec.integer ? Math.round(next) : next).toPrecision(10)), spec.min, spec.max);
-    const increment = (next, units) => {
-      const step = spec.step || (spec.integer ? 1 : .01);
-      return spec.log && !spec.integer
-        ? (Math.max(0, next) + step) * Math.exp(units * .025) - step
-        : next + units * step;
-    };
+    const increment = (next, units) => knobStep(found, next, units, bipolar);
+    dial.classList.toggle('is-bipolar', bipolar);
+    if (nodeIndex !== null && isPatched(node, name)) {
+      // The LED on the ring shows the summed live value (knob + cable) the module sees.
+      const led = el('i', 'rack-dial-live'); led.setAttribute('aria-hidden', 'true'); dial.append(led);
+      param.dataset.patched = 'true';
+      const key = learnKey(nodeIndex, name);
+      if (!livePainters.has(key)) livePainters.set(key, new Set());
+      livePainters.get(key).add(live => {
+        const on = typeof live === 'number' && Number.isFinite(live);
+        param.classList.toggle('has-live', on);
+        if (on) { dial.style.setProperty('--live-angle', `${found ? knobAngle(found, live, false) : 0}deg`); param.dataset.live = valueText(live); }
+        else delete param.dataset.live;
+      });
+    }
     const commit = async previous => {
       if (value === previous) return;
       const version = revision, edit = change(), hadFocus = param.ownerDocument.activeElement === param;
@@ -398,8 +430,13 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       }
     };
     param.dataset.parameter = name;
-    if (nodeIndex !== null) { param.dataset.learnKey = learnKey(nodeIndex, name); addPainter(nodeIndex, name, paint); }
-    param.setAttribute('aria-label', `${node.id}: ${name}. Drag vertically or use arrows; Shift fine. Click to reveal exact JSON.${edges.some(e => e.to.key === node.key && e.to.port === name) ? ' Patched input overrides this base value.' : ''}`);
+    if (nodeIndex !== null) {
+      param.dataset.learnKey = learnKey(nodeIndex, name); addPainter(nodeIndex, name, paint);
+      if (!recordPainters.has(recordKey)) recordPainters.set(recordKey, new Set());
+      recordPainters.get(recordKey).add(draw);
+    }
+    param.setAttribute('aria-label', `${node.id}: ${name}. Drag vertically or use arrows; Shift fine. Click to reveal exact JSON; context menu (Shift+F10) to automate.${bipolar ? ' Patched: this knob is an offset added to the cable (knob + cable), 0 at the centre.' : isPatched(node, name) ? ' Patched input overrides this base value.' : ''}`);
+    param.addEventListener('contextmenu', event => { event.preventDefault(); openMenu(param, node, name, event.clientX, event.clientY); });
     if (spec) {
       param.setAttribute('role', 'slider'); param.setAttribute('aria-valuemin', spec.min); param.setAttribute('aria-valuemax', spec.max); paint(value);
       param.addEventListener('pointerdown', event => {
@@ -429,6 +466,9 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
         });
       });
       param.addEventListener('keydown', event => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault(); const r = param.getBoundingClientRect(); openMenu(param, node, name, r.left + r.width / 2, r.bottom); return;
+        }
         const sign = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[event.key];
         if (!sign) return;
         event.preventDefault(); if (pending || gesture) return;
@@ -508,7 +548,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   function makeJack(node, direction, port, valid = true, live = true) {
     const connected = edges.filter(e => (direction === 'input' ? e.to : e.from).key === node.key && (direction === 'input' ? e.to : e.from).port === port);
     const color = COLORS[node.key === OUTPUT ? port : portSignal(node.type, port, direction)] || COLORS.audio;
-    const fallback = own(object(node.params), port) ? node.params[port] : node.spec.inputs[port];
+    const fallback = node.key !== OUTPUT && direction === 'input' && own(node.spec.inputs, port) ? knobValue(project, node, port).value : own(object(node.params), port) ? node.params[port] : node.spec.inputs[port];
     const reveal = () => {
       if (node.key === OUTPUT) onReveal(`/output/${port}`);
       else if (direction === 'input' && parameterSpec(node.type, port, number(project.sample_rate, 44100))) invoke(onRevealParameter, { nodeIndex: node.index, name: port, value: fallback });
@@ -528,7 +568,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     const ring = el('span', 'rack-jack-ring'); ring.setAttribute('aria-hidden', 'true');
     b.append(ring, el('span', 'rack-jack-label', `${port}${valid ? '' : ' ?'}`));
     if (direction === 'input' && node.key !== OUTPUT) {
-      const value = el('small', 'rack-jack-value', `${connected.length ? 'PATCH' : own(object(node.params), port) ? 'SET' : 'DEF'} ${valueText(fallback)}`);
+      const value = el('small', 'rack-jack-value', `${connected.length ? sums(project) ? 'K+CV' : 'PATCH' : own(object(node.params), port) ? 'SET' : 'DEF'} ${connected.length && sums(project) ? signedText(fallback) : valueText(fallback)}`);
       b.querySelector('.rack-jack-label').append(value);
     }
     const routes = [...connected.map(e => e.label), ...probed.map(p => `probed by scope ${p.probeChannel.toUpperCase()}`)];
@@ -537,6 +577,103 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     if (live) jacks.set(jackKey(node.key, direction, port), ring);
     return b;
   }
+  // Context menu on a dial: automate, MIDI learn, reveal. Built in the dial's own document.
+  function closeMenu(refocus) {
+    if (!menu) return;
+    const { element, anchor, cleanup } = menu; menu = null; cleanup(); element.remove();
+    if (refocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+  }
+  function automate(nodeIndex, name) {
+    let result;
+    void edit(() => {
+      result = automateKnob(project, nodeIndex, name);
+      const node = nodes[nodeIndex], first = result.project.nodes[result.nodeIndex].lanes[result.laneIndex].points[0].value;
+      return { project: result.project, message: `${node.id}.${name} is now automated by ${result.node}.${result.lane}${result.created ? ' (a new automation module)' : ''}, starting at ${valueText(first)}; its knob is now 0 so the lane sets the value. Edit the lane under the score.` };
+    }, () => invoke(onShowAutomation, { node: result.node, lane: result.lane }));
+  }
+  // What feeds node.name: the automation lane, another cable, or nothing.
+  function automationFor(node, name) {
+    const cable = inputCable(project, node.id, name);
+    if (!cable) return null;
+    const [id, port] = String(cable.from).split('.'), source = nodes.find(n => n.id === id);
+    return { from: cable.from, lane: isAutomation(source) && lanesOf(source).some(l => l.id === port) ? { node: id, lane: port } : null };
+  }
+  // Automation recording (automation-record-ui.js owns it): the armed
+  // {node, lane, source} and a toggle for a control fed by a lane.
+  let recordArmed = null;
+  const recording = (lane, source) => recordArmed?.node === lane.node && recordArmed.lane === lane.lane && recordArmed.source?.node === source.node && recordArmed.source?.param === source.param;
+  const toggleRecord = (lane, source) => invoke(onRecordLane, { ...lane, source, armed: !recording(lane, source) });
+  function openMenu(anchor, node, name, x, y) {
+    closeMenu();
+    const doc = anchor.ownerDocument, win = doc.defaultView, previous = buildDoc;
+    buildDoc = doc;
+    try {
+      const element = el('div', 'rack-menu'); element.setAttribute('role', 'menu'); element.setAttribute('aria-label', `${node.id}.${name}`);
+      const item = (label, action, why = '') => {
+        const b = el('button', 'rack-menu-item', label); b.type = 'button'; b.setAttribute('role', 'menuitem');
+        if (why) { b.disabled = true; b.title = why; b.append(el('small', '', why)); }
+        b.addEventListener('click', () => { closeMenu(true); action(); });
+        element.append(b); return b;
+      };
+      element.append(el('strong', 'rack-menu-title', `${node.key === OUTPUT ? 'output' : node.id}.${name}`));
+      if (node.key === OUTPUT) item('Automate this knob', () => {}, 'The master output gain is not a module input; automate a VCA or mixer gain instead.');
+      else {
+        const fed = automationFor(node, name), why = automateProblem(project, node.index, name);
+        if (fed?.lane) item(`Edit automation (${fed.from})`, () => invoke(onShowAutomation, fed.lane));
+        if (fed?.lane && onRecordLane) item(recording(fed.lane, { node: node.id, param: name }) ? 'Stop recording automation' : `Record automation into ${fed.from}`, () => toggleRecord(fed.lane, { node: node.id, param: name }));
+        else item('Automate this knob', () => automate(node.index, name), why || (fed ? `This input already has a cable from ${fed.from}; an input takes one cable.` : ''));
+        item('MIDI learn', () => { if (!learnMode) setLearnMode(true); learn(node.index, name); });
+      }
+      item('Reveal JSON', () => invoke(onRevealParameter, { nodeIndex: node.key === OUTPUT ? null : node.index, name }));
+      doc.body.append(element);
+      const r = element.getBoundingClientRect();
+      element.style.left = `${clamp(x, 4, Math.max(4, win.innerWidth - r.width - 4))}px`; element.style.top = `${clamp(y, 4, Math.max(4, win.innerHeight - r.height - 4))}px`;
+      const items = () => [...element.querySelectorAll('.rack-menu-item:not(:disabled)')];
+      const key = event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(true); return; }
+        if (event.key === 'Tab') { closeMenu(false); return; }
+        const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+        if (step) { event.preventDefault(); const list = items(), i = list.indexOf(doc.activeElement); list[(i + step + list.length) % list.length]?.focus(); }
+      };
+      // Window blur (target: the window) or a press outside the menu closes it.
+      const outside = event => { if (event.type === 'blur' || !element.contains(event.target)) closeMenu(false); };
+      element.addEventListener('keydown', key);
+      win.addEventListener('pointerdown', outside, true); win.addEventListener('blur', outside);
+      menu = { element, anchor, cleanup: () => { win.removeEventListener('pointerdown', outside, true); win.removeEventListener('blur', outside); } };
+      (items()[0] || element.querySelector('.rack-menu-item'))?.focus();
+    } finally { buildDoc = previous; }
+  }
+  // Automation modules: one output per lane, with a sparkline of the lane over the song.
+  function automationDisplay(node) {
+    const display = el('div', 'rack-automation-display'), lanes = lanesOf(node);
+    const end = Math.max(number(project.beats, 16), ...lanes.flatMap(l => (Array.isArray(l.points) ? l.points : []).map(p => number(p?.beat, 0)))) || 16;
+    for (const lane of lanes) {
+      const row = el('div', 'rack-automation-lane'), line = svg('svg', 'rack-automation-spark');
+      line.setAttribute('viewBox', '0 0 60 14'); line.setAttribute('preserveAspectRatio', 'none'); line.setAttribute('aria-hidden', 'true');
+      const path = svg('path'), span = number(lane.max, 1) - number(lane.min, 0) || 1;
+      path.setAttribute('d', laneSamples(lane, 0, end, end / 48).map(([b, v], i) => `${i ? 'L' : 'M'}${(b / end * 60).toFixed(2)} ${(13 - (v - number(lane.min, 0)) / span * 12).toFixed(2)}`).join(' '));
+      line.append(path);
+      row.append(el('span', '', text(lane.id) || '?'), line); display.append(row);
+    }
+    if (!lanes.length) display.append(el('small', '', 'No lanes yet'));
+    display.append(button('Edit lanes', () => invoke(onShowAutomation, { node: node.id }), 'rack-automation-edit'));
+    return display;
+  }
+  // Patched dials currently on screen (rack viewport and page, or a module window), for live LEDs.
+  function reportLive() {
+    liveFrame = 0;
+    if (destroyed) return;
+    const view = viewport.getBoundingClientRect(), height = currentWindow().innerHeight, list = [];
+    const visible = r => r.width > 0 && r.right > view.left && r.left < view.right && r.bottom > Math.max(0, view.top) && r.top < Math.min(height, view.bottom);
+    for (const [map, inRack] of [[cards, true], [windows, false]]) for (const [key, card] of map) {
+      const node = byID.get(key);
+      if (!node || firstByID.get(node.id) !== node) continue;
+      for (const param of card.querySelectorAll('.rack-param[data-patched]')) if (!inRack || visible(param.getBoundingClientRect())) list.push({ nodeIndex: node.index, node: node.id, port: param.dataset.parameter });
+    }
+    const next = JSON.stringify(list);
+    if (next !== liveKey) { liveKey = next; invoke(onLiveTargets, list); }
+  }
+  function scheduleLive() { if (!liveFrame && !destroyed) liveFrame = requestFrame(reportLive); }
   function makeHead(node, onClick) {
     const head = button('', onClick, 'rack-module-head');
     head.append(functionIcon(docNow(), node.type, node.spec.title), el('span', 'rack-module-number', node.key === OUTPUT ? 'STEREO / OUT' : node.key === SCOPE ? 'PROBE / MONITOR' : `${String(node.index + 1).padStart(2, '0')} / ${node.type || '?'}`), el('strong', '', node.id || 'Untitled module'), el('small', '', node.spec.title));
@@ -571,7 +708,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   function modulePorts(node) {
     const ports = {};
     for (const direction of ['input', 'output']) {
-      const standard = direction === 'input' ? Object.keys(node.spec.inputs) : node.spec.outputs || ['out'];
+      const standard = direction === 'input' ? Object.keys(node.spec.inputs) : node.key === OUTPUT ? [] : moduleOutputs(node);
       const names = new Set(standard);
       for (const edge of edges) { const endpoint = direction === 'input' ? edge.to : edge.from; if (endpoint.key === node.key && endpoint.port) names.add(endpoint.port); }
       ports[direction] = [...names].map(port => [port, standard.includes(port)]);
@@ -595,7 +732,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   function makeCard(node, mode = 'rack') {
     const defaults = node.key === OUTPUT ? {} : { ...node.spec.inputs, ...node.spec.params }, actual = object(node.params);
     const controls = [...new Set([...Object.keys(defaults), ...Object.keys(actual)])].filter(name => !JACK_ONLY.includes(name));
-    const ports = modulePorts(node), extraRows = node.type === 'sequence' ? 1 : 0;
+    const ports = modulePorts(node), extraRows = node.type === 'sequence' || isAutomation(node) ? 1 : 0;
     const shape = arrangeModule(controls.length, ports.input.length, ports.output.length, extraRows);
     const card = makeShell(node, shape.hp, mode);
     card.style.setProperty('--cols', shape.cols);
@@ -607,13 +744,14 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       display.append(el('small', '', 'SCORE CONTROL'), el('strong', '', text(node.track) || 'No track assigned'));
       params.append(display);
     }
+    if (isAutomation(node)) params.append(automationDisplay(node));
     for (const name of controls) {
-      const value = own(actual, name) ? actual[name] : defaults[name];
-      const patched = edges.some(e => e.to.key === node.key && e.to.port === name);
+      const patched = isPatched(node, name), bipolar = isBipolar(node, name);
+      const value = node.key === OUTPUT || !own(node.spec.inputs, name) ? own(actual, name) ? actual[name] : defaults[name] : knobValue(project, node, name).value;
       const param = el('button', 'rack-param'); param.type = 'button';
-      param.title = `${name}: ${valueText(value)} (${own(actual, name) ? 'project value' : 'default'}${patched ? '; replaced by patched input during rendering' : ''})`;
+      param.title = `${name}: ${valueText(value)} (${own(actual, name) ? 'project value' : bipolar ? 'knob at 0' : 'default'}${bipolar ? '; knob + cable: the module sees this offset plus the cable, clamped to the control range' : patched ? '; replaced by patched input during rendering' : ''})`;
       const dial = el('span', 'rack-dial'); dial.setAttribute('aria-hidden', 'true'); dial.style.setProperty('--angle', `${dialPosition(name, value, clamp(number(project.sample_rate, 44100), 8000, 96000), node.type)}deg`);
-      param.append(dial, el('span', 'rack-param-name', node.type === 'mixer' && name.startsWith('gain_') ? `GAIN ${name.slice(-1).toUpperCase()}` : name.replaceAll('_', ' ')), el('strong', 'rack-param-value', valueText(value)), el('small', 'rack-param-source', patched ? 'PATCHED' : own(actual, name) ? 'SET' : 'DEFAULT'));
+      param.append(dial, el('span', 'rack-param-name', node.type === 'mixer' && name.startsWith('gain_') ? `GAIN ${name.slice(-1).toUpperCase()}` : name.replaceAll('_', ' ')), el('strong', 'rack-param-value', valueText(value)), el('small', 'rack-param-source', bipolar ? 'KNOB + CV' : patched ? 'PATCHED' : own(actual, name) ? 'SET' : 'DEFAULT'));
       const mapped = midiMappings(project).find(m => m.node === node.id && m.param === name && firstByID.get(node.id) === node);
       if (mapped) { param.append(el('small', 'rack-param-cc', `CC${mapped.cc}`)); param.title += ` · MIDI CC ${mapped.cc}`; }
       wireControl(param, node, name, value, parameterSpec(node.type, name, number(project.sample_rate, 44100)));
@@ -775,7 +913,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   function render() { rebuilding(renderNow); }
   function renderNow() {
     cards = new Map(); windows = new Map(); jacks = new Map(); cableElements = []; widest = 0; rows.replaceChildren(); cables.replaceChildren(); tracks.replaceChildren();
-    painters = new Map(); renderControls();
+    painters = new Map(); livePainters = new Map(); recordPainters = new Map(); liveKey = ''; closeMenu(false); renderControls();
     const popped = [];
     const place = node => { const host = hostFor(node); if (!host) return node.key === SCOPE ? makeScopeCard() : makeCard(node); popped.push([node, host]); return makeStub(node); };
     const trackIDs = [...new Set([...array(project.tracks).map(t => text(object(t).id)), ...nodes.filter(n => n.type === 'sequence').map(n => text(n.track))].filter(Boolean))];
@@ -888,7 +1026,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     const mappings = midiMappings(project);
     midiPanel.replaceChildren(el('summary', '', `MIDI map (${mappings.length})`));
     midiPanel.open = midiOpen;
-    if (!mappings.length) midiPanel.append(el('p', 'rack-note', 'No MIDI mappings. Press MIDI learn, click a dial or macro, then move a control on your MIDI controller (Connect MIDI under Live input).'));
+    if (!mappings.length) midiPanel.append(el('p', 'rack-note', 'No MIDI mappings. Press MIDI learn, click a dial or macro, then move a control on your MIDI controller. Play live does not need to be on.'));
     const ids = new Set(nodes.map(n => n.id));
     for (const m of mappings) {
       const row = el('div', 'rack-midi-row'); row.dataset.index = m.index;
@@ -907,6 +1045,16 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       const remove = button('Remove', () => { void edit(() => ({ project: removeMapping(project, m.index), message: `MIDI mapping CC ${m.cc} → ${m.node}.${m.param} removed.` })); }, 'rack-midi-remove');
       remove.setAttribute('aria-label', `Remove CC ${m.cc} → ${m.node}.${m.param}`);
       row.append(channel, target, bound('min'), bound('max'), remove);
+      // A mapped control fed by an automation lane: record the CC into it.
+      const mapped = nodes.find(n => n.id === m.node), fed = mapped && onRecordLane ? automationFor(mapped, m.param) : null;
+      if (fed?.lane) {
+        const source = { node: m.node, param: m.param }, on = recording(fed.lane, source);
+        const rec = button('● Rec', () => toggleRecord(fed.lane, source), 'rack-midi-rec');
+        rec.setAttribute('aria-pressed', String(on)); rec.dataset.focusKey = `${rowKey}:rec`;
+        rec.setAttribute('aria-label', `Record CC ${m.cc} moves into ${fed.from}`);
+        rec.title = `Arm ${fed.from}: CC ${m.cc} moves while the transport plays are written into the lane`;
+        row.append(rec);
+      }
       midiPanel.append(row);
     }
   }
@@ -1016,7 +1164,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
   }
   // Patch a new cable from a selected module, or remove the module.
   function nodeActions(node) {
-    const box = el('div', 'rack-node-actions'), outputs = node.spec.outputs || ['out'];
+    const box = el('div', 'rack-node-actions'), outputs = moduleOutputs(node);
     const from = el('select'); from.setAttribute('aria-label', 'Output to patch');
     for (const port of outputs) { const option = el('option', '', `${node.id}.${port}`); option.value = `${node.id}.${port}`; from.append(option); }
     const to = inputPicker('Input to patch into', 'to free input…');
@@ -1029,6 +1177,22 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       return { project: removed.project, message: `Removed ${removed.id} and ${removed.cables} cable${removed.cables === 1 ? '' : 's'}.` };
     }), 'rack-remove-module');
     box.append(from, to, add, remove);
+    if (isAutomation(node)) box.append(button('Edit lanes', () => invoke(onShowAutomation, { node: node.id }), 'rack-automation-edit'));
+    // Automate one of this module's knobs (the same as its dial's context menu).
+    const knobs = Object.keys(node.spec.inputs).filter(name => !JACK_ONLY.includes(name));
+    if (knobs.length) {
+      const which = el('select'); which.setAttribute('aria-label', `Knob of ${node.id} to automate`);
+      for (const name of knobs) {
+        const fed = automationFor(node, name), option = el('option', '', `${name}${fed ? fed.lane ? ' (automated)' : ' (patched)' : ''}`);
+        option.value = name; option.disabled = !!fed && !fed.lane; which.append(option);
+      }
+      which.value = knobs.find(name => !automationFor(node, name)) || knobs[0];
+      const go = button('Automate', () => {
+        const fed = automationFor(node, which.value);
+        if (fed?.lane) invoke(onShowAutomation, fed.lane); else automate(node.index, which.value);
+      }, 'rack-automate');
+      box.append(which, go);
+    }
     return box;
   }
   function textWidth(value) {
@@ -1110,6 +1274,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
     restoring = true;
     if (!gesture) viewport.scrollLeft = state.scrollLeft;
     restoring = false;
+    scheduleLive();
   }
   function refreshLayout() {
     if (destroyed) return;
@@ -1121,6 +1286,7 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       observedWindow = win;
       observer = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(refreshLayout) : null;
       observer?.observe(viewport); win.addEventListener('resize', refreshLayout);
+      liveWindow?.removeEventListener('scroll', scheduleLive); liveWindow = win; win.addEventListener('scroll', scheduleLive, { passive: true });
     }
     if (!frame) frame = requestFrame(layout);
   }
@@ -1152,11 +1318,34 @@ export function createRackView(root, { onStateChange = () => {}, onReveal = () =
       if (learnTarget && !learnMode) { learnMode = true; learnButton.setAttribute('aria-pressed', 'true'); root.classList.add('is-learning'); }
       paintLearn();
     },
+    /** The lane armed for automation recording ({node, lane, source: {node, param}}), or null. */
+    setRecordArmed(armed) {
+      if (destroyed) return;
+      recordArmed = armed || null;
+      if (loaded) rebuilding(renderControls); // The MIDI map rows show it; focus stays on the toggle.
+    },
+    /**
+     * Dials being recorded into automation: [{nodeIndex, name, value}] shows
+     * the value heard; value null returns the dial to its knob part.
+     */
+    showRecording(changes) {
+      if (destroyed) return;
+      for (const { nodeIndex, name, value } of array(changes)) {
+        const key = learnKey(nodeIndex, name);
+        if (typeof value === 'number' && Number.isFinite(value)) recordShown.set(key, value); else recordShown.delete(key);
+        recordPainters.get(key)?.forEach(draw => draw());
+      }
+    },
+    /** Live summed values of patched inputs: [{nodeIndex, name, value}] (value null hides the LED). */
+    showLive(values) {
+      if (destroyed) return;
+      for (const { nodeIndex, name, value } of array(values)) livePainters.get(learnKey(nodeIndex, name))?.forEach(paint => paint(value));
+    },
     /** Move controls without callbacks (e.g. from MIDI CCs): [{nodeIndex, name, value}]. */
     showParameters(changes) {
       if (destroyed) return;
       for (const { nodeIndex, name, value } of array(changes)) painters.get(learnKey(nodeIndex, name))?.forEach(paint => paint(value));
     },
-    destroy() { destroyed = true; currentWindow().clearTimeout(pendingFocusTimer); gesture?.cancel(); releaseHosts(); observer?.disconnect(); observedWindow?.removeEventListener('resize', refreshLayout); cancelFrame(frame); cancelFrame(scrollFrame); disposers.forEach(dispose => dispose()); root.replaceChildren(); root.classList.remove('rack-view', 'is-probing'); },
+    destroy() { destroyed = true; closeMenu(false); cancelFrame(liveFrame); liveWindow?.removeEventListener('scroll', scheduleLive); currentWindow().clearTimeout(pendingFocusTimer); gesture?.cancel(); releaseHosts(); observer?.disconnect(); observedWindow?.removeEventListener('resize', refreshLayout); cancelFrame(frame); cancelFrame(scrollFrame); disposers.forEach(dispose => dispose()); root.replaceChildren(); root.classList.remove('rack-view', 'is-probing'); },
   };
 }

@@ -119,6 +119,10 @@ report back until the speakers reach that frame.
 - Live mode is non-canonical (like live input): no seek checkpoints are taken.
   It plays on past the song's end (the position keeps counting); offline WAV
   rendering never uses it.
+- Automation lanes ([automation module](modules.md#automation)) are not clips:
+  they follow the global clock, so a cut-off sweep written over the song keeps
+  sweeping whatever the tracks play, and past the song end every lane holds its
+  last value (add points beyond `beats` to automate there).
 - A pattern clip must last at least 64 frames (`engine.MinLoopFrames`), so a
   loop's per-pass work stays far below real time; shorter patterns are
   rejected with "too short to loop". Order clips play each entry once and are

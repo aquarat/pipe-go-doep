@@ -11,10 +11,17 @@ import (
 	"github.com/aquarat/pipe-go-doep/internal/score"
 )
 
-// A cable copies source × scale + offset into its input (see score.Connection).
+// A cable sets its input to knob + source × scale + offset (score format v2:
+// the input's explicit param is the knob, 0 when absent). A summed value
+// (knob ≠ 0) is clamped to the input's range [lo, hi] here; otherwise the
+// module's own clamp to the same range gives the same value, so the extra
+// work is skipped and an unsummed cable behaves exactly as in version 1. A
+// Late port (oscillator freq) is never clamped here: the module clamps it
+// after combining it with tune, so knob k equals a cable offset of k.
 type cable struct {
 	source, output, input int
-	scale, offset         float64
+	scale, offset, knob   float64
+	lo, hi                float64
 }
 type unit struct {
 	id              string
@@ -40,6 +47,10 @@ func Compile(d *score.Document) (*Patch, error) {
 		return nil, err
 	}
 	p := &Patch{gain: d.Output.Gain}
+	patched := make(map[string]bool, len(d.Connections))
+	for _, c := range d.Connections {
+		patched[c.To] = true
+	}
 	ids := make(map[string]int, len(d.Nodes))
 	for i, n := range d.Nodes {
 		var m dsp.Module
@@ -51,13 +62,21 @@ func Compile(d *score.Document) (*Patch, error) {
 			var events []score.Event
 			events, err = d.CompileTrack(n.Track)
 			m = &sequence{events: events, song: events, frequency: 440, track: n.Track}
+		} else if n.Type == "automation" {
+			// Validate has checked the lanes and that there are no params.
+			if n.Track != "" {
+				return nil, fmt.Errorf("node %q: only sequence nodes accept track", n.ID)
+			}
+			m = newAutomation(d, n)
 		} else {
 			if n.Track != "" {
 				return nil, fmt.Errorf("node %q: only sequence nodes accept track", n.ID)
 			}
 			// Node-index-derived seeds make identical patches reproducible while
 			// keeping separate noise generators decorrelated.
-			m, err = dsp.NewWithOptions(n.Type, n.Params, nodeOptions(d, i, n))
+			// A v2 patched input's knob is an offset with its own range (see
+			// knob), so the module is built with that input's default instead.
+			m, err = dsp.NewWithOptions(n.Type, unpatchedParams(d, n, patched), nodeOptions(d, i, n))
 		}
 		if err != nil {
 			return nil, fmt.Errorf("node %q: %w", n.ID, err)
@@ -111,7 +130,16 @@ func Compile(d *score.Document) (*Patch, error) {
 		}
 		occupied[to] = true
 		scale, offset := c.Trim()
-		p.units[to.node].cables = append(p.units[to.node].cables, cable{from.node, from.port, to.port, scale, offset})
+		port := p.units[to.node].module.Inputs()[to.port]
+		k, err := knob(d, to.node, port)
+		if err != nil {
+			return nil, err
+		}
+		lo, hi := port.Min, port.Max
+		if port.Late {
+			lo, hi = math.Inf(-1), math.Inf(1) // only nonfinite sums are reset
+		}
+		p.units[to.node].cables = append(p.units[to.node].cables, cable{from.node, from.port, to.port, scale, offset, k, lo, hi})
 		indegree[to.node]++
 		children[from.node] = append(children[from.node], to.node)
 	}
@@ -146,12 +174,60 @@ func Compile(d *score.Document) (*Patch, error) {
 	return p, nil
 }
 
+// knob is the knob part of a patched input: in a version 2 document the
+// node's explicit param for that input, otherwise 0. Patched, the knob is an
+// offset, allowed within dsp.PatchedKnobRange (±(max − min), widened to the
+// input's own range: a patched lowpass cutoff knob may be 0 or negative, and a
+// pulse duty knob of 0.99 stays valid). Version 1 cables replace the knob, so a v1 document behaves as
+// score.Migrate makes it.
+func knob(d *score.Document, node int, port dsp.Port) (float64, error) {
+	if d.Version < 2 {
+		return 0, nil
+	}
+	v, explicit := d.Nodes[node].Params[port.Name]
+	if !explicit {
+		return 0, nil
+	}
+	if lo, hi := dsp.PatchedKnobRange(port); math.IsNaN(v) || v < lo || v > hi {
+		return 0, fmt.Errorf("node %q: patched input %q knob must be within [%g, %g]", d.Nodes[node].ID, port.Name, lo, hi)
+	}
+	return v, nil
+}
+
+// unpatchedParams is n.Params without the knobs of v2 patched inputs, which
+// knob validates and applies instead. It copies only when there are some.
+func unpatchedParams(d *score.Document, n score.Node, patched map[string]bool) map[string]float64 {
+	if d.Version < 2 {
+		return n.Params
+	}
+	var out map[string]float64
+	for name := range n.Params {
+		if patched[n.ID+"."+name] {
+			if out == nil {
+				out = make(map[string]float64, len(n.Params))
+				for k, v := range n.Params {
+					out[k] = v
+				}
+			}
+			delete(out, name)
+		}
+	}
+	if out == nil {
+		return n.Params
+	}
+	return out
+}
+
 func (p *Patch) tick() (float64, float64) {
 	for _, i := range p.order {
 		u := &p.units[i]
 		for _, c := range u.cables {
-			// x*1+0 is x, so untrimmed cables render exactly as before.
-			u.inputs[c.input] = p.units[c.source].outputs[c.output]*c.scale + c.offset
+			// x*1+0 is x, so untrimmed, unsummed cables render exactly as in v1.
+			v := p.units[c.source].outputs[c.output]*c.scale + c.offset
+			if c.knob != 0 {
+				v = clamp(v+c.knob, c.lo, c.hi)
+			}
+			u.inputs[c.input] = v
 		}
 		u.module.Tick(u.inputs, u.outputs)
 	}
@@ -267,3 +343,15 @@ func WriteDOT(w io.Writer, d *score.Document) error {
 }
 
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
+
+// clamp is the modules' input clamp (dsp.bound): nonfinite values become 0
+// first. Strictly inside the range it returns x unchanged, without math.Max/Min.
+func clamp(x, lo, hi float64) float64 {
+	if x > lo && x < hi {
+		return x
+	}
+	if !finite(x) {
+		x = 0
+	}
+	return math.Max(lo, math.Min(hi, x))
+}

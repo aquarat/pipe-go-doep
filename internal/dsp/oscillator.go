@@ -7,7 +7,59 @@ type oscillator struct {
 	kind              string
 	sampleRate, phase float64
 	wasReset          bool
-	table             [32]float64
+	reset, bits       int // input indices; bits is wavetable only
+	// tune and bits change rarely: the last raw input values and what they
+	// imply are cached so a steady control costs one comparison per sample.
+	tune, ratio float64
+	rawBits     float64
+	levels      int
+	table       [32]float64
+}
+
+// Oscillator input indices: freq, tune, then pulse duty or wavetable bits,
+// then reset (always last).
+const (
+	oscFreq = 0
+	oscTune = 1
+	oscDuty = 2
+	oscBits = 2
+)
+
+func newOscillator(p ports, kind string, sr float64, values map[string]float64) *oscillator {
+	o := &oscillator{ports: p, kind: kind, sampleRate: sr, reset: 2, tune: values["tune"], ratio: tuneRatio(values["tune"])}
+	if kind == "pulse" || kind == "wavetable" {
+		o.reset = 3
+	}
+	if kind == "wavetable" {
+		o.bits = oscBits
+		o.setBits(values["bits"])
+	}
+	return o
+}
+
+// tuneRatio is 2^(semitones/12) for a (clamped) tune value.
+func tuneRatio(semitones float64) float64 {
+	semitones = bound(semitones, -MaxTune, MaxTune)
+	if semitones == 0 {
+		return 1
+	}
+	return math.Exp2(semitones / 12)
+}
+
+// setBits quantises a bits control to an integer 1..16 and rebuilds the
+// wavetable when that integer changes (a rare, 32-entry rebuild).
+func (o *oscillator) setBits(raw float64) {
+	o.rawBits = raw
+	levels := int(math.Round(bound(raw, 1, 16)))
+	if levels == o.levels {
+		return
+	}
+	o.levels = levels
+	steps := math.Exp2(float64(levels)) - 1
+	for i := range o.table {
+		x := 1 - 4*math.Abs(float64(i)/32-.5)
+		o.table[i] = 2*math.Round((x+1)*.5*steps)/steps - 1
+	}
 }
 
 // polyBLEP corrects a unit discontinuity over the samples on either side of it.
@@ -27,16 +79,24 @@ func polyBLEP(phase, increment float64) float64 {
 }
 
 func (o *oscillator) Tick(in, out []float64) {
-	resetIndex := 1
-	if o.kind == "pulse" {
-		resetIndex = 2
-	}
-	reset := bound(in[resetIndex], 0, 1) > .5
+	reset := bound(in[o.reset], 0, 1) > .5
 	if reset && !o.wasReset {
 		o.phase = 0
 	}
 	o.wasReset = reset
-	dt := bound(in[0], 0, .45*o.sampleRate) / o.sampleRate
+	if in[oscTune] != o.tune {
+		o.tune, o.ratio = in[oscTune], tuneRatio(in[oscTune])
+	}
+	if o.bits != 0 && in[o.bits] != o.rawBits {
+		o.setBits(in[o.bits])
+	}
+	// Tune scales the frequency before the range clamp: only the effective
+	// pitch is limited. An untuned oscillator skips the multiply entirely.
+	freq := in[oscFreq]
+	if o.ratio != 1 {
+		freq *= o.ratio
+	}
+	dt := bound(freq, 0, .45*o.sampleRate) / o.sampleRate
 	phase := o.phase
 	var y float64
 	switch o.kind {
@@ -47,7 +107,7 @@ func (o *oscillator) Tick(in, out []float64) {
 	case "pulse":
 		// Keeping edges at least one increment apart avoids overlapping BLEPs
 		// at narrow duties/high pitches. The effective duty narrows toward .5.
-		duty := bound(in[1], math.Max(.01, dt), math.Min(.99, 1-dt))
+		duty := bound(in[oscDuty], math.Max(.01, dt), math.Min(.99, 1-dt))
 		y = -1
 		if phase < duty {
 			y = 1
